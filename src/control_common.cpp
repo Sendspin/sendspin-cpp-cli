@@ -238,7 +238,8 @@ const std::vector<ControlSubcommand>& control_subcommands() {
         {"input-metadata", ControlCommand::InputMetadata, 1, "<json>|clear",
          "Tell the server what the --input audio is, for a server to show while it plays: a JSON "
          "object with any of title, artist, album_artist, album, artwork_url, year, track and "
-         "progress {track_progress, track_duration, playback_speed}, in the spec's units; "
+         "progress {track_progress, track_duration, playback_speed}, in the spec's units, and "
+         "captured_ms_ago for audio captured that long before the command; "
          "'clear' withdraws it. Send it when the track or its playback state changes, not to "
          "move the position on"},
         {"delay", ControlCommand::Delay, 1, "<0-5000>",
@@ -555,6 +556,11 @@ bool parse_input_metadata(const std::string& json, InputMetadata& out, std::stri
                 return false;
             }
             out.track = static_cast<uint16_t>(n);
+        } else if (key == "captured_ms_ago") {
+            if (!number(value, "captured_ms_ago", MAX_CAPTURED_MS_AGO, n)) {
+                return false;
+            }
+            out.captured_ms_ago = static_cast<uint32_t>(n);
         } else if (key == "progress") {
             if (!value.is<JsonObjectConst>()) {
                 error = "'progress' must be an object";

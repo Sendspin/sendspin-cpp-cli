@@ -117,6 +117,17 @@ The keys are the spec's source metadata object: `title`, `artist`, `album_artist
 when the track or its playback state changes, not to move the position on: the server works
 that out from `progress`. A server that does not know the field ignores it.
 
+A report takes effect at the audio captured when the command arrives, and `progress` is the
+position at that moment, so a server that buffers the input can switch titles when that audio
+plays. A tool that learns what plays only later, such as one that recognizes the audio, adds
+`captured_ms_ago`: the report then describes audio captured that many milliseconds before the
+command (at most an hour), and `progress` is the position back then:
+
+```bash
+sendspin-cli input-metadata '{"title":"So What","captured_ms_ago":6000,
+  "progress":{"track_progress":0,"track_duration":562000,"playback_speed":1000}}'
+```
+
 `sendspin-cli -l` lists capture devices in their own section, under the outputs: ALSA
 PCMs with the rates, formats and channel counts each takes, then the PulseAudio sources
 and PipeWire source nodes, or on macOS the CoreAudio input devices, then PortAudio's input

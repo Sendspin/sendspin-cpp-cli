@@ -154,6 +154,16 @@ TEST(InputMetadata, EveryKeyOfTheSpecIsRead) {
     EXPECT_EQ(out.progress->playback_speed, 0U);
 }
 
+TEST(InputMetadata, CapturedMsAgoIsRead) {
+    InputMetadata out;
+    std::string error;
+    ASSERT_TRUE(parse_input_metadata(R"({"title":"So What","captured_ms_ago":4000})", out, error))
+        << error;
+    EXPECT_EQ(out.captured_ms_ago, std::optional<uint32_t>(4000));
+    ASSERT_TRUE(parse_input_metadata(R"({"title":"So What"})", out, error)) << error;
+    EXPECT_FALSE(out.captured_ms_ago.has_value()) << "absent means the time of the command";
+}
+
 TEST(InputMetadata, AnEmptyObjectIsNothingKnown) {
     InputMetadata out;
     std::string error;
@@ -167,7 +177,8 @@ TEST(InputMetadata, WhatTheSpecDoesNotDefineIsRefused) {
          {"", "[]", "\"title\"", R"({"name":"x"})", R"({"title":3})", R"({"year":-1})",
           R"({"year":70000})", R"({"track":0})", R"({"track":1.5})", R"({"progress":3})",
           R"({"progress":{}})", R"({"progress":{"track_progress":1,"speed":1}})",
-          R"({"progress":{"track_progress":-1}})"}) {
+          R"({"progress":{"track_progress":-1}})", R"({"captured_ms_ago":-1})",
+          R"({"captured_ms_ago":3600001})", R"({"captured_ms_ago":"4000"})"}) {
         InputMetadata out;
         std::string error;
         EXPECT_FALSE(parse_input_metadata(bad, out, error)) << "accepted " << bad;

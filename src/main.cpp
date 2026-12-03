@@ -442,6 +442,12 @@ public:
             report.year = parsed.year;
             report.track = parsed.track;
             report.progress = parsed.progress;
+            if (parsed.captured_ms_ago.has_value()) {
+                // timestamp_us 0 would mean the time of the call
+                report.timestamp_us =
+                    std::max<int64_t>(1, sendspin::SendspinClient::now_us() -
+                                             static_cast<int64_t>(*parsed.captured_ms_ago) * 1000);
+            }
             if (!this->source_->set_metadata(report)) {
                 return encode_control_reply(ControlStatus::Usage,
                                             "the metadata was refused: text that is not UTF-8", "");

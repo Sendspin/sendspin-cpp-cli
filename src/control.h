@@ -152,9 +152,17 @@ struct InputMetadata {
     std::optional<uint16_t> year;
     std::optional<uint16_t> track;
     std::optional<sendspin::SourceMetadataProgress> progress;
+    /// How long before the command the audio this describes was captured, in milliseconds; the
+    /// report takes effect there and `progress` is measured there. Not a spec key: the CLI turns
+    /// it into the spec's timestamp, for a report that comes late, such as a recognition result.
+    std::optional<uint32_t> captured_ms_ago;
 };
 
-/// Reads an `input-metadata` JSON object: only the spec's keys, each of its type.
+/// Longest `captured_ms_ago` accepted: an hour.
+constexpr uint32_t MAX_CAPTURED_MS_AGO = 3'600'000;
+
+/// Reads an `input-metadata` JSON object: only the spec's keys and `captured_ms_ago`, each of
+/// its type.
 /// @return false with `error` set for anything else.
 bool parse_input_metadata(const std::string& json, InputMetadata& out, std::string& error);
 
