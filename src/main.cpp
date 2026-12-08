@@ -329,6 +329,10 @@ public:
           capture_(capture),
           state_store_(state_store) {}
 
+    std::string watch_status() override {
+        return format_status_kv(this->status());
+    }
+
     std::string handle_control_request(const std::string& line) override {
         std::string name;
         std::vector<std::string> args;
@@ -353,8 +357,10 @@ public:
             return encode_control_reply(ControlStatus::Ok, "", format_status(this->status()));
         }
 
-        if (request.command == ControlCommand::StatusKv) {
-            return encode_control_reply(ControlStatus::Ok, "", format_status_kv(this->status()));
+        // The first block of a watch; ControlSocket keeps the connection and sends the rest.
+        if (request.command == ControlCommand::StatusKv ||
+            request.command == ControlCommand::Watch) {
+            return encode_control_reply(ControlStatus::Ok, "", this->watch_status());
         }
 
         if (request.command == ControlCommand::Tui) {

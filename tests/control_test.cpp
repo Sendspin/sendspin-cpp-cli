@@ -144,6 +144,14 @@ TEST(ControlSubcommands, TuiIsARowThatTakesNoArgument) {
                                    "pairing, attached to the running player");
 }
 
+TEST(ControlSubcommands, WatchIsARowThatTakesNoArgument) {
+    const ControlSubcommand* watch = find_control_subcommand("watch");
+    ASSERT_NE(watch, nullptr);
+    EXPECT_EQ(watch->command, ControlCommand::Watch);
+    EXPECT_EQ(watch->arity, 0U);
+    EXPECT_EQ(watch->argument, nullptr);
+}
+
 TEST(ControlSubcommands, ArityAndArgumentAgree) {
     for (const ControlSubcommand& subcommand : control_subcommands()) {
         EXPECT_LE(subcommand.arity, 1U) << subcommand.name;
@@ -647,6 +655,16 @@ TEST(ControlRefusal, AConnectedServerWithNoStateYetSaysSo) {
     ASSERT_TRUE(control_refusal(parsed("pause", {}), snapshot, status, reason));
     EXPECT_EQ(status, ControlStatus::Unsupported);
     EXPECT_NE(reason.find("no commands at all yet"), std::string::npos) << reason;
+}
+
+TEST(ControlRefusal, WatchIsAnsweredLocallyAndNeverRefused) {
+    ControlRequest request;
+    std::string error;
+    ASSERT_TRUE(parse_control_request("watch", {}, request, error)) << error;
+    EXPECT_FALSE(protocol_command(request).has_value());
+    ControlStatus status = ControlStatus::Ok;
+    std::string reason;
+    EXPECT_FALSE(control_refusal(request, ControllerSnapshot{}, status, reason));
 }
 
 TEST(ControlRefusal, StatusIsNeverRefused) {

@@ -161,4 +161,14 @@ TEST(StatusKv, AnUnreadableOptionalNumberIsUnknownNotZero) {
     EXPECT_EQ(view.duration_ms, std::optional<uint32_t>(0));
 }
 
+TEST(StatusKvWithoutPosition, DropsOnlyThePositionLine) {
+    EXPECT_EQ(status_kv_without_position("version=1\nposition_ms=1234\nduration_ms=5000\n"),
+              "version=1\nduration_ms=5000\n");
+}
+
+TEST(StatusKvWithoutPosition, KeepsAValueThatOnlyContainsTheKey) {
+    EXPECT_EQ(status_kv_without_position("version=1\ntitle=position_ms=1\n"),
+              "version=1\ntitle=position_ms=1\n");
+}
+
 }  // namespace sendspin_cli

@@ -36,6 +36,7 @@
 #include <chrono>
 #include <cstdio>
 #include <future>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -88,8 +89,34 @@ public:
         return this->reply_;
     }
 
+    std::string watch_status() override {
+        return "";
+    }
+
 private:
     std::string reply_;
+};
+
+/// Answers every request with the status-kv payload the test last set, as the daemon does.
+class WatchHandler : public ControlHandler {
+public:
+    std::string handle_control_request(const std::string& /*line*/) override {
+        return encode_control_reply(ControlStatus::Ok, "", this->watch_status());
+    }
+
+    std::string watch_status() override {
+        const std::lock_guard<std::mutex> lock(this->mutex_);
+        return this->payload_;
+    }
+
+    void set(std::string payload) {
+        const std::lock_guard<std::mutex> lock(this->mutex_);
+        this->payload_ = std::move(payload);
+    }
+
+private:
+    std::mutex mutex_;
+    std::string payload_{"version=1\nposition_ms=0\ngroup_volume=40\n"};
 };
 
 /// A ControlSocket pumped on its own thread until destruction.
@@ -204,6 +231,135 @@ TEST(ControlExchange, APlayerThatNeverAnswersTimesOut) {
     EXPECT_GE(elapsed, std::chrono::milliseconds(2500));
     EXPECT_LT(elapsed, std::chrono::milliseconds(4500));
 }
+
+#ifndef _WIN32
+/// Reads from `fd` until `text` has arrived or `timeout` passes; returns everything read.
+std::string read_until(int fd, const std::string& text, std::chrono::milliseconds timeout) {
+    std::string received;
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (received.find(text) == std::string::npos &&
+           std::chrono::steady_clock::now() < deadline) {
+        char buffer[1024];
+        const long read_bytes = ::recv(fd, buffer, sizeof(buffer), MSG_DONTWAIT);
+        if (read_bytes > 0) {
+            received.append(buffer, static_cast<size_t>(read_bytes));
+        } else if (read_bytes == 0) {
+            break;
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    return received;
+}
+
+/// A raw connection that has sent `line`.
+int connect_and_send(const std::string& path, const std::string& line) {
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    sockaddr_un address = {};
+    address.sun_family = AF_UNIX;
+    std::strncpy(address.sun_path, path.c_str(), sizeof(address.sun_path) - 1);
+    if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
+        ::write(fd, line.data(), line.size()) != static_cast<ssize_t>(line.size())) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+TEST(ControlWatch, SendsABlockOnConnectAndAgainOnEveryChange) {
+    const ScratchDir dir;
+    ASSERT_TRUE(dir.created());
+    WatchHandler handler;
+    const PumpedSocket pumped(dir.socket_path(), handler);
+    ASSERT_TRUE(pumped.opened());
+
+    const int fd = connect_and_send(dir.socket_path(), "watch\n");
+    ASSERT_GE(fd, 0);
+    EXPECT_EQ(read_until(fd, "\n\n", std::chrono::seconds(2)),
+              "ok\nversion=1\nposition_ms=0\ngroup_volume=40\n\n");
+
+    handler.set("version=1\nposition_ms=0\ngroup_volume=25\n");
+    EXPECT_EQ(read_until(fd, "\n\n", std::chrono::seconds(2)),
+              "version=1\nposition_ms=0\ngroup_volume=25\n\n");
+    ::close(fd);
+}
+
+TEST(ControlWatch, APositionThatMovesOnItsOwnSendsNothing) {
+    const ScratchDir dir;
+    ASSERT_TRUE(dir.created());
+    WatchHandler handler;
+    const PumpedSocket pumped(dir.socket_path(), handler);
+    ASSERT_TRUE(pumped.opened());
+
+    const int fd = connect_and_send(dir.socket_path(), "watch\n");
+    ASSERT_GE(fd, 0);
+    ASSERT_FALSE(read_until(fd, "\n\n", std::chrono::seconds(2)).empty());
+
+    handler.set("version=1\nposition_ms=5000\ngroup_volume=40\n");
+    EXPECT_EQ(read_until(fd, "\n\n", std::chrono::milliseconds(5 * WATCH_INTERVAL_MS)), "");
+
+    // The next block carries the position as it is then.
+    handler.set("version=1\nposition_ms=6000\ngroup_volume=10\n");
+    EXPECT_EQ(read_until(fd, "\n\n", std::chrono::seconds(2)),
+              "version=1\nposition_ms=6000\ngroup_volume=10\n\n");
+    ::close(fd);
+}
+
+TEST(ControlWatch, OtherRequestsAreStillAnsweredOnceAndClosed) {
+    const ScratchDir dir;
+    ASSERT_TRUE(dir.created());
+    WatchHandler handler;
+    const PumpedSocket pumped(dir.socket_path(), handler);
+    ASSERT_TRUE(pumped.opened());
+
+    const int fd = connect_and_send(dir.socket_path(), "status-kv\n");
+    ASSERT_GE(fd, 0);
+    // read_until() stops at end of stream, so a kept connection would run into the timeout.
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(read_until(fd, "never", std::chrono::seconds(2)),
+              "ok\nversion=1\nposition_ms=0\ngroup_volume=40\n");
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(1));
+    ::close(fd);
+}
+
+TEST(ControlWatch, TheSubcommandPrintsEveryBlockUntilThePlayerCloses) {
+    const ScratchDir dir;
+    ASSERT_TRUE(dir.created());
+    WatchHandler handler;
+    std::FILE* out = std::tmpfile();
+    ASSERT_NE(out, nullptr);
+    std::future<ControlStatus> watching;
+    {
+        const PumpedSocket pumped(dir.socket_path(), handler);
+        ASSERT_TRUE(pumped.opened());
+        ControlRequest request;
+        request.command = ControlCommand::Watch;
+        watching = std::async(std::launch::async, [&dir, request, out] {
+            return run_control_subcommand(request, dir.socket_path(), "", out);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(5 * WATCH_INTERVAL_MS));
+        handler.set("version=1\nposition_ms=0\ngroup_volume=25\n");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5 * WATCH_INTERVAL_MS));
+    }
+    ASSERT_EQ(watching.wait_for(std::chrono::seconds(4)), std::future_status::ready)
+        << "the watch did not end when the player closed";
+    EXPECT_EQ(watching.get(), ControlStatus::Failed);
+
+    std::rewind(out);
+    std::string printed;
+    char buffer[256];
+    size_t read_bytes = 0;
+    while ((read_bytes = std::fread(buffer, 1, sizeof(buffer), out)) > 0) {
+        printed.append(buffer, read_bytes);
+    }
+    std::fclose(out);
+    EXPECT_EQ(printed, "version=1\nposition_ms=0\ngroup_volume=40\n\n"
+                       "version=1\nposition_ms=0\ngroup_volume=25\n\n");
+}
+#endif
 
 #ifdef __linux__
 // Linux only: there a connect to a full backlog waits for room, bounded only by SO_SNDTIMEO.

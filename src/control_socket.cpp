@@ -19,6 +19,7 @@
 #include "daemon.h"
 #include "log.h"
 #include "socket_compat.h"
+#include "status_kv.h"
 
 #ifdef _WIN32
 #include <io.h>  // close, unlink
@@ -63,6 +64,75 @@ struct Connection {
     int64_t accepted_ms{0};
 };
 
+/// A connection that asked for `watch`: what it was last sent, and what it has yet to take.
+struct Watcher {
+    socket_t fd{INVALID_SOCKET_HANDLE};
+    std::string compared;  ///< status_kv_without_position() of the last block queued
+    std::string pending;
+};
+
+/// True for a request line that asks for `watch`.
+bool is_watch_request(const std::string& line) {
+    std::string name;
+    std::vector<std::string> args;
+    if (!split_control_line(line, name, args)) {
+        return false;
+    }
+    const ControlSubcommand* subcommand = find_control_subcommand(name);
+    return subcommand != nullptr && subcommand->command == ControlCommand::Watch;
+}
+
+/// Drains what the peer sent and writes what is pending, without blocking.
+/// @return false when the watcher must be closed: the peer left, or stopped reading.
+bool pump_watcher(Watcher& watcher) {
+    char buffer[MAX_CONTROL_LINE_BYTES];
+    while (true) {
+        const long read_bytes = receive_bytes(watcher.fd, buffer, sizeof(buffer));
+        if (read_bytes > 0) {
+            continue;
+        }
+        if (read_bytes == 0) {
+            return false;
+        }
+        const int reason = socket_error();
+        if (socket_interrupted(reason)) {
+            continue;
+        }
+        if (socket_would_block(reason)) {
+            break;
+        }
+        cli_log(LogLevel::DEBUG, "watch connection read failed: %s",
+                socket_error_text(reason).c_str());
+        return false;
+    }
+
+    while (!watcher.pending.empty()) {
+        const long wrote = send_bytes(watcher.fd, watcher.pending.data(), watcher.pending.size());
+        if (wrote > 0) {
+            watcher.pending.erase(0, static_cast<size_t>(wrote));
+            continue;
+        }
+        const int reason = socket_error();
+        if (wrote < 0 && socket_interrupted(reason)) {
+            continue;
+        }
+        if (wrote < 0 && socket_would_block(reason)) {
+            break;
+        }
+        // SIGPIPE is ignored process-wide, so a vanished peer shows up here as EPIPE.
+        cli_log(LogLevel::DEBUG, "watch write failed: %s",
+                wrote < 0 ? socket_error_text(reason).c_str() : "wrote nothing");
+        return false;
+    }
+
+    if (watcher.pending.size() > MAX_WATCH_BACKLOG_BYTES) {
+        cli_log(LogLevel::DEBUG, "dropping a watch connection that left %zu bytes unread",
+                watcher.pending.size());
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 struct ControlSocket::Impl {
@@ -71,7 +141,41 @@ struct ControlSocket::Impl {
     std::string path;
     std::string lock_path;
     std::vector<Connection> connections;
+    std::vector<Watcher> watchers;
+    int64_t next_watch_ms{0};
+
+    /// Queues a block for every watcher whose last one differs, at most every WATCH_INTERVAL_MS.
+    void pump_watchers(int64_t now_ms, ControlHandler& handler);
 };
+
+void ControlSocket::Impl::pump_watchers(int64_t now_ms, ControlHandler& handler) {
+    if (this->watchers.empty()) {
+        return;
+    }
+    if (now_ms >= this->next_watch_ms) {
+        this->next_watch_ms = now_ms + WATCH_INTERVAL_MS;
+        const std::string payload = handler.watch_status();
+        const std::string compared = status_kv_without_position(payload);
+        for (Watcher& watcher : this->watchers) {
+            if (watcher.compared != compared) {
+                watcher.compared = compared;
+                // A blank line ends each block.
+                watcher.pending += payload + "\n";
+            }
+        }
+    }
+
+    std::vector<Watcher> surviving;
+    surviving.reserve(this->watchers.size());
+    for (Watcher& watcher : this->watchers) {
+        if (pump_watcher(watcher)) {
+            surviving.push_back(std::move(watcher));
+        } else {
+            close_socket(watcher.fd);
+        }
+    }
+    this->watchers = std::move(surviving);
+}
 
 ControlSocket::ControlSocket() : impl_(std::make_unique<Impl>()) {}
 
@@ -209,11 +313,12 @@ void ControlSocket::poll(int64_t now_ms, ControlHandler& handler) {
             }
             break;
         }
-        if (this->impl_->connections.size() >= MAX_CONTROL_CONNECTIONS) {
+        const size_t open = this->impl_->connections.size() + this->impl_->watchers.size();
+        if (open >= MAX_CONTROL_CONNECTIONS) {
             // Tell the peer why before closing; debug, so a connect loop cannot flood the log.
             cli_log(LogLevel::DEBUG,
                     "refusing a control connection: %zu are already open, which is the limit",
-                    this->impl_->connections.size());
+                    open);
             const std::string busy = encode_control_reply(
                 ControlStatus::Failed,
                 "this player already has " + std::to_string(MAX_CONTROL_CONNECTIONS) +
@@ -274,6 +379,18 @@ void ControlSocket::poll(int64_t now_ms, ControlHandler& handler) {
         std::string reply;
         if (state == LineState::Ready) {
             reply = handler.handle_control_request(connection.assembler.line());
+            ControlStatus status = ControlStatus::Failed;
+            std::string reason;
+            const std::string first_line = reply.substr(0, reply.find('\n'));
+            if (!closed && is_watch_request(connection.assembler.line()) &&
+                decode_control_reply(first_line, status, reason) && status == ControlStatus::Ok) {
+                Watcher watcher;
+                watcher.fd = connection.fd;
+                watcher.compared = status_kv_without_position(reply.substr(first_line.size() + 1));
+                watcher.pending = reply + "\n";
+                this->impl_->watchers.push_back(std::move(watcher));
+                continue;
+            }
         } else if (state == LineState::TooLong || state == LineState::Invalid) {
             reply = encode_control_reply(ControlStatus::Usage, line_state_reason(state), "");
         } else if (closed) {
@@ -312,6 +429,7 @@ void ControlSocket::poll(int64_t now_ms, ControlHandler& handler) {
     }
 
     this->impl_->connections = std::move(surviving);
+    this->impl_->pump_watchers(now_ms, handler);
 }
 
 void ControlSocket::close() {
@@ -319,6 +437,10 @@ void ControlSocket::close() {
         close_socket(connection.fd);
     }
     this->impl_->connections.clear();
+    for (Watcher& watcher : this->impl_->watchers) {
+        close_socket(watcher.fd);
+    }
+    this->impl_->watchers.clear();
 
     if (this->impl_->listener != INVALID_SOCKET_HANDLE) {
         close_socket(this->impl_->listener);
