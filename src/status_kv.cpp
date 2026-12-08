@@ -151,6 +151,21 @@ std::string format_status_kv(const StatusSnapshot& snapshot) {
     return out;
 }
 
+std::string status_kv_without_position(const std::string& payload) {
+    static const std::string KEY = "position_ms=";
+    std::string out;
+    size_t start = 0;
+    while (start < payload.size()) {
+        size_t end = payload.find('\n', start);
+        end = end == std::string::npos ? payload.size() : end + 1;
+        if (payload.compare(start, KEY.size(), KEY) != 0) {
+            out.append(payload, start, end - start);
+        }
+        start = end;
+    }
+    return out;
+}
+
 bool parse_status_kv(const std::string& payload, PlayerView& out) {
     using Setter = std::function<void(PlayerView&, const std::string&)>;
     const auto text = [](std::string PlayerView::* member) -> Setter {
