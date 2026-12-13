@@ -10,7 +10,7 @@
 Description=Sendspin audio player
 Documentation=https://github.com/Sendspin/sendspin-cpp-cli
 # Ordering only: whichever sound server this session has, if any.
-After=pipewire.service pipewire-pulse.service pulseaudio.service
+After=pipewire.service pipewire-pulse.service pulseaudio.service alsa-restore.service
 
 [Service]
 # Foreground; journald captures stderr.
