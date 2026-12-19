@@ -125,6 +125,31 @@ can still reach that server through ALSA's own PCMs: `--input alsa:pulse`,
 `--input alsa:pipewire`. A PortAudio device plugged in or made default after startup is
 not seen until `sendspin-cli` restarts.
 
+### Start streaming when the input hears audio
+
+`--signal-threshold <dBFS>` makes the input report whether it hears anything, for a
+turntable or CD player on a line-in that should play as soon as it starts:
+
+```bash
+sendspin-cli -n den --input pulse --signal-threshold -50
+```
+
+The device is then held open and listened to all the time, not only while streaming. Once
+its level stays above the threshold for half a second, the player tells the server it has a
+signal; after 5 seconds below it, that the signal is gone. The server may take those as a
+cue to start and stop the stream, but whether it does is up to the server. Audio still
+reaches the server only once it has started the stream.
+
+`-50` suits a line-in; raise it toward `-40` if hum or a turntable's rumble keeps the signal
+on, lower it for a quiet source. The startup log and `sendspin-cli status` show the state:
+
+```text
+input: pulse (48000 Hz / 2 ch / 16-bit), idle, signal present
+```
+
+Because the device never closes, a `hw:` device stays busy for other programs; prefer
+`pulse` or `pipewire` on a desktop. On macOS the microphone indicator stays on.
+
 ### Stream what this host plays
 
 `--input loopback` streams whatever this host plays through its default sink, such as a

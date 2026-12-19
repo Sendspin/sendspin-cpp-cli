@@ -213,6 +213,14 @@ Off unless given. `-l` lists capture devices too. See
 [Stream a microphone or line-in](https://github.com/Sendspin/sendspin-cpp-cli/wiki/Advanced-Usage#stream-a-microphone-or-line-in)
 and [Stream what this host plays](https://github.com/Sendspin/sendspin-cpp-cli/wiki/Advanced-Usage#stream-what-this-host-plays).
 
+```bash
+sendspin-cli -n den --input pulse --signal-threshold -50   # tell the server when it hears audio
+```
+
+Keeps the input open between streams so the server can start one when a turntable or CD
+player begins to play. See
+[Start streaming when the input hears audio](https://github.com/Sendspin/sendspin-cpp-cli/wiki/Advanced-Usage#start-streaming-when-the-input-hears-audio).
+
 ### Hooks
 
 Run a shell command when a stream starts or stops, e.g. to switch an amplifier:

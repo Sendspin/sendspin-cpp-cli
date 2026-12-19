@@ -85,6 +85,7 @@ enum LongOnly {
     OPT_RELEASE_DEVICE,
     OPT_PAIRING_TOKEN_ENDPOINT,
     OPT_KEEP_OUTPUT_ALIVE,
+    OPT_SIGNAL_THRESHOLD,
 };
 
 /// An option a config file may set: its key (the long flag name) and how diagnostics name it.
@@ -101,6 +102,7 @@ const std::vector<SettableOption>& settable_options() {
     static const std::vector<SettableOption> table = {
         {Opt::Device, "output", "-o"},
         {Opt::Input, "input", "--input"},
+        {Opt::SignalThreshold, "signal-threshold", "--signal-threshold"},
         {Opt::Name, "name", "-n"},
         {Opt::Server, "server", "-s"},
         {Opt::Pidfile, "pidfile", "-P"},
@@ -226,6 +228,20 @@ bool parse_keep_output_alive(const std::string& str, uint32_t& seconds) {
     return true;
 }
 
+/// Parses --signal-threshold dBFS: a whole number, MIN_SIGNAL_THRESHOLD_DB to
+/// MAX_SIGNAL_THRESHOLD_DB.
+bool parse_signal_threshold(const std::string& str, int& threshold_db) {
+    if (str.size() < 2 || str[0] != '-' || !is_all_digits(str.substr(1))) {
+        return false;
+    }
+    const long value = std::strtol(str.c_str(), nullptr, 10);
+    if (value < MIN_SIGNAL_THRESHOLD_DB || value > MAX_SIGNAL_THRESHOLD_DB) {
+        return false;
+    }
+    threshold_db = static_cast<int>(value);
+    return true;
+}
+
 /// Names the option getopt complained about: optopt for a short one, the argv word for a long one.
 std::string offending_option(char* const argv[], int index) {
     const char* word = argv[index - 1];
@@ -326,6 +342,14 @@ bool apply_option(const SettableOption& option, const std::string& value, Option
             out.input = value;
             break;
         }
+        case Opt::SignalThreshold:
+            if (!parse_signal_threshold(value, out.signal_threshold_db)) {
+                error = "invalid --signal-threshold '" + value + "' -- expected " +
+                        std::to_string(MIN_SIGNAL_THRESHOLD_DB) + " to " +
+                        std::to_string(MAX_SIGNAL_THRESHOLD_DB) + " dBFS";
+                return false;
+            }
+            break;
         case Opt::Name:
             if (empty_value()) {
                 return false;
@@ -635,6 +659,7 @@ bool parse_options(int argc, char* argv[], Options& out, std::FILE* err) {
         // Long aliases for the short letters, so every config key is a flag name.
         {"output", required_argument, nullptr, 'o'},
         {"input", required_argument, nullptr, OPT_INPUT},
+        {"signal-threshold", required_argument, nullptr, OPT_SIGNAL_THRESHOLD},
         {"name", required_argument, nullptr, 'n'},
         {"server", required_argument, nullptr, 's'},
         {"pidfile", required_argument, nullptr, 'P'},
@@ -836,6 +861,9 @@ bool parse_options(int argc, char* argv[], Options& out, std::FILE* err) {
             case OPT_INPUT:
                 apply(Opt::Input, optarg);
                 break;
+            case OPT_SIGNAL_THRESHOLD:
+                apply(Opt::SignalThreshold, optarg);
+                break;
             case ':':
                 fail("option '" + offending_option(flag_argv, optind) + "' needs a value");
                 break;
@@ -978,13 +1006,13 @@ bool parse_options(int argc, char* argv[], Options& out, std::FILE* err) {
     // A subcommand starts no player: warn that daemon-only flags do nothing.
     if (!out.subcommand.empty()) {
         static constexpr Opt DAEMON_ONLY[] = {
-            Opt::Device,         Opt::Name,          Opt::Server,      Opt::Daemonize,
-            Opt::Pidfile,        Opt::Logfile,       Opt::LogLevel,    Opt::BufferMs,
-            Opt::NoMdns,         Opt::MdnsName,      Opt::NoControl,   Opt::StateDir,
-            Opt::OutputDelay,    Opt::HookStart,     Opt::HookStop,    Opt::ClientId,
-            Opt::Manufacturer,   Opt::ProductName,   Opt::AudioFormat, Opt::AllowUnpaired,
-            Opt::Input,          Opt::PairingCode,   Opt::FixedVolume, Opt::AlsaMixer,
-            Opt::AlsaMixerCurve, Opt::ReleaseDevice,
+            Opt::Device,         Opt::Name,          Opt::Server,          Opt::Daemonize,
+            Opt::Pidfile,        Opt::Logfile,       Opt::LogLevel,        Opt::BufferMs,
+            Opt::NoMdns,         Opt::MdnsName,      Opt::NoControl,       Opt::StateDir,
+            Opt::OutputDelay,    Opt::HookStart,     Opt::HookStop,        Opt::ClientId,
+            Opt::Manufacturer,   Opt::ProductName,   Opt::AudioFormat,     Opt::AllowUnpaired,
+            Opt::Input,          Opt::PairingCode,   Opt::FixedVolume,     Opt::AlsaMixer,
+            Opt::AlsaMixerCurve, Opt::ReleaseDevice, Opt::SignalThreshold,
         };
         for (Opt opt : DAEMON_ONLY) {
             if (out.was_given(opt)) {
@@ -1097,6 +1125,13 @@ void print_usage(std::FILE* out, const char* prog) {
 #else
     std::fprintf(out, "                Without --input nothing is captured\n");
 #endif
+    std::fprintf(out, "  --signal-threshold <dBFS>\n");
+    std::fprintf(out, "                Keep --input open between streams and tell the server\n");
+    std::fprintf(out, "                when it hears audio, so a server that acts on the hint\n");
+    std::fprintf(out, "                starts the stream: a signal after half a second above\n");
+    std::fprintf(out, "                <dBFS>, none after 5 seconds below it. %d to %d;\n",
+                 MIN_SIGNAL_THRESHOLD_DB, MAX_SIGNAL_THRESHOLD_DB);
+    std::fprintf(out, "                -50 suits a line-in. Off unless given\n");
     std::fprintf(out, "  -l            List output and input devices with their capabilities,\n");
     std::fprintf(out, "                and exit\n");
     std::fprintf(out, "  -n, --name <name>\n");

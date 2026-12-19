@@ -109,20 +109,52 @@ SourceCapture::SourceCapture(AudioSource& source, StreamFormat format, Writer wr
     : source_(source), format_(format), writer_(std::move(writer)) {}
 
 SourceCapture::~SourceCapture() {
-    this->on_streaming_stopped();
+    this->streaming_ = false;
+    this->stop_thread_();
+}
+
+void SourceCapture::monitor(SignalDetector detector) {
+    if (this->thread_.joinable()) {
+        return;
+    }
+    this->detector_ = detector;
+    log_line(LogLevel::INFO, LOG_TAG, "Listening on '%s' for a signal",
+             this->source_.name().c_str());
+    this->start_thread_();
 }
 
 void SourceCapture::on_streaming_started() {
-    if (this->thread_.joinable()) {
+    if (this->streaming_.exchange(true)) {
         return;
     }
     log_line(LogLevel::INFO, LOG_TAG, "Input stream opened: capturing from '%s'",
              this->source_.name().c_str());
+    this->start_thread_();
+}
+
+void SourceCapture::on_streaming_stopped() {
+    if (!this->streaming_.exchange(false)) {
+        return;
+    }
+    if (this->monitoring()) {
+        log_line(LogLevel::INFO, LOG_TAG, "Input stream closed: still listening on '%s'",
+                 this->source_.name().c_str());
+        return;
+    }
+    this->stop_thread_();
+    log_line(LogLevel::INFO, LOG_TAG, "Input stream closed: released '%s'",
+             this->source_.name().c_str());
+}
+
+void SourceCapture::start_thread_() {
+    if (this->thread_.joinable()) {
+        return;
+    }
     this->stopping_ = false;
     this->thread_ = std::thread([this] { this->run_(); });
 }
 
-void SourceCapture::on_streaming_stopped() {
+void SourceCapture::stop_thread_() {
     if (!this->thread_.joinable()) {
         return;
     }
@@ -132,8 +164,13 @@ void SourceCapture::on_streaming_stopped() {
     }
     this->stop_cv_.notify_all();
     this->thread_.join();
-    log_line(LogLevel::INFO, LOG_TAG, "Input stream closed: released '%s'",
-             this->source_.name().c_str());
+}
+
+void SourceCapture::forget_signal_() {
+    if (this->detector_) {
+        this->detector_->reset();
+        this->signal_present_ = false;
+    }
 }
 
 bool SourceCapture::wait_(int64_t delay_ms) {
@@ -159,6 +196,7 @@ void SourceCapture::run_() {
         if (!open) {
             open = this->source_.open(this->format_);
             if (!open) {
+                this->forget_signal_();
                 log_line(LogLevel::WARN, LOG_TAG,
                          "Input device '%s' is unavailable -- retrying in %lld ms",
                          this->source_.name().c_str(), static_cast<long long>(retry_ms));
@@ -179,6 +217,7 @@ void SourceCapture::run_() {
                      this->source_.name().c_str());
             this->source_.close();
             open = false;
+            this->forget_signal_();
             // Paced even when the reopen works, so a device that opens but cannot read never spins.
             if (!this->wait_(SINK_RESCAN_DELAY_MS)) {
                 break;
@@ -188,8 +227,14 @@ void SourceCapture::run_() {
         if (bytes == 0) {
             continue;
         }
+        if (this->detector_) {
+            this->signal_present_ =
+                this->detector_->feed(buffer.data(), static_cast<size_t>(bytes));
+        }
         // A refused write is the role's drop policy at work, not ours to retry.
-        this->writer_(buffer.data(), static_cast<size_t>(bytes), capture_time_us);
+        if (this->streaming_.load()) {
+            this->writer_(buffer.data(), static_cast<size_t>(bytes), capture_time_us);
+        }
 
         // An unclocked PCM such as ALSA's `null` never blocks; hold it near real time.
         window_frames += static_cast<size_t>(bytes) / bytes_per_frame;

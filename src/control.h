@@ -230,6 +230,7 @@ struct StatusSnapshot {
     std::string input;  ///< --input's device; empty when there is no source role
     StreamFormat input_format{};
     bool input_streaming{false};  ///< the server has the input stream open
+    std::string input_signal;     ///< `present` or `absent` with --signal-threshold, else empty
 };
 
 /// How `status` names a codec: `flac`, `opus`, `pcm` or `unsupported`.

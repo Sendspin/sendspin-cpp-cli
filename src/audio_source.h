@@ -17,10 +17,12 @@
 #pragma once
 
 #include "audio_sink.h"
+#include "signal_detector.h"
 
 #include <sendspin/source_role.h>
 
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -81,8 +83,9 @@ protected:
     AudioSource() = default;
 };
 
-/// Runs an AudioSource on one capture thread while the source role's input stream is open.
-/// Main loop only. Must be destroyed before the client its writer reaches.
+/// Runs an AudioSource on one capture thread while the source role's input stream is open, or
+/// all the time once monitor() is called. Main loop only. Must be destroyed before the client its
+/// writer reaches.
 class SourceCapture final : public sendspin::SourceRoleListener {
 public:
     /// SourceRole::write_audio(), or a stand-in; called from the capture thread only.
@@ -92,12 +95,25 @@ public:
     SourceCapture(AudioSource& source, StreamFormat format, Writer writer);
     ~SourceCapture() override;
 
+    /// Holds the device open from now on and feeds every read to `detector`; audio still reaches
+    /// the writer only while streaming. Call before any streaming callback.
+    void monitor(SignalDetector detector);
+
     void on_streaming_started() override;
-    /// Returns once the capture thread has joined.
+    /// Without monitor(), returns once the capture thread has joined.
     void on_streaming_stopped() override;
 
     bool streaming() const {
-        return this->thread_.joinable();
+        return this->streaming_.load();
+    }
+
+    bool monitoring() const {
+        return this->detector_.has_value();
+    }
+
+    /// What the detector last decided; false without monitor(). Any thread.
+    bool signal_present() const {
+        return this->signal_present_.load();
     }
 
     const StreamFormat& format() const {
@@ -109,7 +125,11 @@ public:
     }
 
 private:
+    void start_thread_();
+    void stop_thread_();
     void run_();
+    /// Capture thread only.
+    void forget_signal_();
     /// Sleeps up to `delay_ms`, waking early on a stop.
     /// @return false if the thread should exit.
     bool wait_(int64_t delay_ms);
@@ -117,7 +137,10 @@ private:
     AudioSource& source_;
     StreamFormat format_;
     Writer writer_;
+    std::optional<SignalDetector> detector_;  ///< touched by the capture thread only once it runs
 
+    std::atomic<bool> streaming_{false};
+    std::atomic<bool> signal_present_{false};
     std::thread thread_;
     std::mutex stop_mutex_;
     std::condition_variable stop_cv_;

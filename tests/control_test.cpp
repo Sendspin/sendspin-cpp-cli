@@ -743,6 +743,20 @@ TEST(FormatStatus, TheInputLineNamesTheDeviceItsFormatAndWhetherItStreams) {
               "hw:1,0 (48000 Hz / 1 ch / 16-bit), streaming");
 }
 
+TEST(FormatStatus, TheInputLineSaysWhetherItHearsASignalWhenDetecting) {
+    StatusSnapshot snapshot = playing_snapshot();
+    snapshot.input = "hw:1,0";
+    snapshot.input_format = {48000, 2, 16};
+    snapshot.input_signal = "absent";
+    EXPECT_EQ(field(format_status(snapshot), "input"),
+              "hw:1,0 (48000 Hz / 2 ch / 16-bit), idle, signal absent");
+
+    snapshot.input_signal = "present";
+    snapshot.input_streaming = true;
+    EXPECT_EQ(field(format_status(snapshot), "input"),
+              "hw:1,0 (48000 Hz / 2 ch / 16-bit), streaming, signal present");
+}
+
 TEST(FormatStatus, EveryFieldIsPresentAndLabelled) {
     const std::string block = format_status(playing_snapshot());
     EXPECT_EQ(field(block, "name"), "living-room");

@@ -619,5 +619,74 @@ TEST(SourceCapture, AStopIsNotHeldUpByADeviceThatWillNotOpen) {
     EXPECT_EQ(recorder.writes(), 0U);
 }
 
+TEST(SourceCapture, MonitoringHearsATonePassingNothingOnUntilTheStreamStarts) {
+    NullAudioSource source(NullSourceSignal::Tone);
+    RecordingWriter recorder;
+    SourceCapture capture(source, STEREO_16, recorder.writer());
+
+    capture.monitor(SignalDetector(-50, STEREO_16));
+    EXPECT_TRUE(capture.monitoring());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!capture.signal_present() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_TRUE(capture.signal_present());
+    EXPECT_FALSE(capture.streaming());
+    EXPECT_EQ(recorder.writes(), 0U);
+
+    capture.on_streaming_started();
+    EXPECT_TRUE(capture.streaming());
+    ASSERT_TRUE(recorder.wait_for(3));
+
+    capture.on_streaming_stopped();
+    EXPECT_FALSE(capture.streaming());
+    // The thread keeps running; at most the read already past the check still lands.
+    const size_t at_stop = recorder.writes();
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    EXPECT_LE(recorder.writes(), at_stop + 1);
+    EXPECT_TRUE(capture.signal_present());
+}
+
+TEST(SourceCapture, MonitoringSilenceFindsNoSignal) {
+    NullAudioSource source(NullSourceSignal::Silence);
+    RecordingWriter recorder;
+    SourceCapture capture(source, STEREO_16, recorder.writer());
+
+    capture.monitor(SignalDetector(-50, STEREO_16));
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+
+    EXPECT_FALSE(capture.signal_present());
+    EXPECT_EQ(recorder.writes(), 0U);
+}
+
+TEST(SourceCapture, WithoutMonitoringThereIsNoSignal) {
+    NullAudioSource source(NullSourceSignal::Tone);
+    RecordingWriter recorder;
+    SourceCapture capture(source, STEREO_16, recorder.writer());
+
+    capture.on_streaming_started();
+    ASSERT_TRUE(recorder.wait_for(30));
+    capture.on_streaming_stopped();
+
+    EXPECT_FALSE(capture.monitoring());
+    EXPECT_FALSE(capture.signal_present());
+}
+
+TEST(SourceCapture, DestructionJoinsAMonitoringThreadThatCannotOpen) {
+    DeadSource source;
+    RecordingWriter recorder;
+    const auto before = std::chrono::steady_clock::now();
+    {
+        SourceCapture capture(source, STEREO_16, recorder.writer());
+        capture.monitor(SignalDetector(-50, STEREO_16));
+        while (source.opens.load() == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        EXPECT_FALSE(capture.signal_present());
+    }
+    EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::milliseconds(500));
+    EXPECT_EQ(recorder.writes(), 0U);
+}
+
 }  // namespace
 }  // namespace sendspin_cli

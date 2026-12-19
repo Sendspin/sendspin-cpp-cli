@@ -321,6 +321,7 @@ add_library(sendspin-cli-core STATIC
     src/pcm_volume.cpp
     src/persistence_provider.cpp
     src/player_listener.cpp
+    src/signal_detector.cpp
     src/sink_recovery.cpp
     src/status_kv.cpp
     src/state_store.cpp
@@ -548,6 +549,7 @@ if(SENDSPIN_CLI_BUILD_TESTS)
         tests/pipewire_sink_test.cpp
         tests/player_listener_test.cpp
         tests/portaudio_device_test.cpp
+        tests/signal_detector_test.cpp
         tests/sink_recovery_test.cpp
         tests/state_store_test.cpp
         tests/status_kv_test.cpp
