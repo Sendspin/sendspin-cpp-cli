@@ -1090,6 +1090,8 @@ int main(int argc, char* argv[]) {
 
     if (detect_signal) {
         capture->monitor(SignalDetector(opts.signal_threshold_db, capture_format));
+        // Servers act only on changes after the first report, so lead with absent.
+        source_role->set_signal(sendspin::SourceSignal::ABSENT);
     }
     bool signal_reported = false;
 
