@@ -397,6 +397,20 @@ TEST(ConfigPrecedence, KeepOutputAliveIsSettableAndOffByDefault) {
     EXPECT_EQ(defaulted.options().keep_output_alive_s, 0U);
 }
 
+TEST(ConfigPrecedence, SignalThresholdIsSettableAndLosesToTheCommandLine) {
+    ScratchDir scratch;
+    ASSERT_TRUE(scratch.created());
+    const std::string config = scratch.write("config", "signal-threshold = -45\n");
+
+    Parse configured({}, config);
+    Parse overridden({"--signal-threshold", "-70"}, config);
+    ASSERT_TRUE(configured.ok()) << configured.diagnostics();
+    ASSERT_TRUE(overridden.ok()) << overridden.diagnostics();
+    EXPECT_TRUE(configured.options().was_given(Opt::SignalThreshold));
+    EXPECT_EQ(configured.options().signal_threshold_db, -45);
+    EXPECT_EQ(overridden.options().signal_threshold_db, -70);
+}
+
 TEST(ConfigPrecedence, PairingCodeIsSettableAndLosesToTheCommandLine) {
     ScratchDir scratch;
     ASSERT_TRUE(scratch.created());

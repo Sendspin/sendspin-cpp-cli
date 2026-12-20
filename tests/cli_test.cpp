@@ -594,6 +594,36 @@ TEST(ParseOptions, KeepOutputAliveRejectsBadValues) {
     }
 }
 
+TEST(ParseOptions, SignalThresholdIsOffUnlessAsked) {
+    Parse off({});
+    Parse on({"--signal-threshold", "-60"});
+
+    ASSERT_TRUE(off.ok()) << off.diagnostics();
+    ASSERT_TRUE(on.ok()) << on.diagnostics();
+    EXPECT_FALSE(off.options().was_given(Opt::SignalThreshold));
+    EXPECT_TRUE(on.options().was_given(Opt::SignalThreshold));
+    EXPECT_EQ(on.options().signal_threshold_db, -60);
+}
+
+TEST(ParseOptions, SignalThresholdEdgesAreAccepted) {
+    Parse low({"--signal-threshold", std::to_string(MIN_SIGNAL_THRESHOLD_DB)});
+    Parse high({"--signal-threshold=" + std::to_string(MAX_SIGNAL_THRESHOLD_DB)});
+
+    ASSERT_TRUE(low.ok()) << low.diagnostics();
+    ASSERT_TRUE(high.ok()) << high.diagnostics();
+    EXPECT_EQ(low.options().signal_threshold_db, MIN_SIGNAL_THRESHOLD_DB);
+    EXPECT_EQ(high.options().signal_threshold_db, MAX_SIGNAL_THRESHOLD_DB);
+}
+
+TEST(ParseOptions, SignalThresholdRejectsBadValues) {
+    for (const std::string& bad :
+         {std::string("0"), std::string("50"), std::string("-91"), std::string("-50.5"),
+          std::string("-"), std::string("-50dB"), std::string("--50"), std::string("")}) {
+        Parse parse({"--signal-threshold", bad});
+        EXPECT_FALSE(parse.ok()) << "accepted '" << bad << "'";
+    }
+}
+
 TEST(ParseOptions, OutputDelayDefaultsToNoDelay) {
     Parse parse({});
 

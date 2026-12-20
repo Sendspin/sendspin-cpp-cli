@@ -203,6 +203,7 @@ The rules:
 | `output` | the output device's name |
 | `input` | the `--input` device, empty without one |
 | `input_streaming` | `1` while the server has the input stream open |
+| `input_signal` | `present` or `absent` with `--signal-threshold`, empty without it |
 
 ## Finding the socket
 

@@ -502,6 +502,9 @@ private:
             snapshot.input = this->capture_->name();
             snapshot.input_format = this->capture_->format();
             snapshot.input_streaming = this->capture_->streaming();
+            if (this->capture_->monitoring()) {
+                snapshot.input_signal = this->capture_->signal_present() ? "present" : "absent";
+            }
         }
         return snapshot;
     }
@@ -870,17 +873,22 @@ int main(int argc, char* argv[]) {
 
     // After the client, so the capture thread is joined before the role it writes to is gone.
     std::unique_ptr<SourceCapture> capture;
+    sendspin::SourceRole* source_role = nullptr;
+    const bool detect_signal = source && opts.was_given(Opt::SignalThreshold);
     if (source) {
         source_config.sample_rate = capture_format.sample_rate;
         source_config.channels = capture_format.channels;
         source_config.bit_depth = capture_format.bit_depth;
-        sendspin::SourceRole& source_role = client.add_source(source_config);
+        source_config.line_sense = detect_signal;
+        source_role = &client.add_source(source_config);
         capture = std::make_unique<SourceCapture>(
             *source, capture_format,
-            [&source_role](const uint8_t* data, size_t len, int64_t capture_time_us) {
-                return source_role.write_audio(data, len, capture_time_us);
+            [source_role](const uint8_t* data, size_t len, int64_t capture_time_us) {
+                return source_role->write_audio(data, len, capture_time_us);
             });
-        source_role.set_listener(capture.get());
+        source_role->set_listener(capture.get());
+    } else if (opts.was_given(Opt::SignalThreshold)) {
+        log_line(LogLevel::INFO, LOG_TAG_AUDIO, "--signal-threshold does nothing without --input");
     }
 
     PlayerListener player_listener(player, *sink, &state_store);
@@ -1080,10 +1088,24 @@ int main(int argc, char* argv[]) {
         };
     }
 
+    if (detect_signal) {
+        capture->monitor(SignalDetector(opts.signal_threshold_db, capture_format));
+        // Servers act only on changes after the first report, so lead with absent.
+        source_role->set_signal(sendspin::SourceSignal::ABSENT);
+    }
+    bool signal_reported = false;
+
     int64_t next_pairing_record_check_ms = 0;
     while (g_running.load()) {
         const int64_t now_ms = monotonic_ms();
         client.loop();
+        if (detect_signal && capture->signal_present() != signal_reported) {
+            signal_reported = !signal_reported;
+            source_role->set_signal(signal_reported ? sendspin::SourceSignal::PRESENT
+                                                    : sendspin::SourceSignal::ABSENT);
+            log_line(LogLevel::INFO, LOG_TAG_AUDIO, "Input '%s': %s", capture->name().c_str(),
+                     signal_reported ? "signal present" : "signal gone");
+        }
         // is_paired() first: a true is_connected() after it means that session is activated.
         const bool paired = client.is_paired();
         pairing_listener.tick(client.is_connected(), paired, now_ms);
