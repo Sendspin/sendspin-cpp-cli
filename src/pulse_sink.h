@@ -168,7 +168,7 @@ public:
     /// Makes the delayed reconnect once write()'s in-place attempt has failed.
     void poll(int64_t now_ms) override;
 
-    /// The whole ladder: the server converts whatever the stream sends.
+    /// The whole ladder, which the server converts; 5.1 and 7.1 as far as the sink has channels.
     SinkCapabilities capabilities() const override;
 
     /// Checks that a server is reachable and has the named sink.
@@ -194,6 +194,9 @@ private:
     bool reopen_in_place_();
     /// Logs a failed recovery attempt and what happens next. Caller holds mutex_.
     void report_failed_recovery_(const std::string& reason);
+    /// Channel count of the sink a stream would play on; 0 when the server will not say or has
+    /// no sink with the channels for 5.1. The mainloop lock must NOT be held.
+    uint32_t sink_channels_();
     /// True while the context and the stream are both usable. Caller holds mutex_.
     bool stream_alive_() const;
     /// Scales `frames` of `data` along a ramp and converts 8-bit; does not advance the ramp.
@@ -207,6 +210,8 @@ private:
     /// The sink name as -o spelled it, empty for the server's default.
     std::string device_;
     uint32_t buffer_ms_;
+    /// The 5.1 and 7.1 counts the sink had channels for at startup.
+    std::vector<uint8_t> multichannel_;
 
     /// Serialises the stream, the format fields and the volume ramp.
     std::mutex mutex_;

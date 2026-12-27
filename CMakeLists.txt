@@ -303,6 +303,7 @@ add_library(sendspin-cli-core STATIC
     src/cli.cpp
     src/audio_sink.cpp
     src/audio_source.cpp
+    src/channel_layout.cpp
     src/control_client.cpp
     src/control_common.cpp
     src/control_socket.cpp
@@ -530,6 +531,7 @@ if(SENDSPIN_CLI_BUILD_TESTS)
     add_executable(sendspin-cli-tests
         tests/alsa_mixer_test.cpp
         tests/audio_source_test.cpp
+        tests/channel_layout_test.cpp
         tests/cli_test.cpp
         tests/config_file_test.cpp
         tests/control_exchange_test.cpp

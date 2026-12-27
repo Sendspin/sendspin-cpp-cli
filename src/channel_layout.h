@@ -1,0 +1,44 @@
+// Copyright 2026 sendspin-cpp-cli Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/// The speaker each channel of a 5.1 or 7.1 stream plays on.
+
+#pragma once
+
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace sendspin_cli {
+
+/// A speaker of a 5.1 or 7.1 layout.
+enum class Speaker : uint8_t {
+    FrontLeft,
+    FrontRight,
+    FrontCenter,
+    Lfe,
+    RearLeft,
+    RearRight,
+    SideLeft,
+    SideRight,
+};
+
+/// The speakers of a 5.1 (6-channel) or 7.1 (8-channel) stream, one per channel in stream order.
+/// @return Empty for any other channel count.
+std::span<const Speaker> stream_layout(uint8_t channels);
+
+/// The 5.1 and 7.1 channel counts a device with `outputs` channels has a speaker each for.
+std::vector<uint8_t> multichannel_counts(uint32_t outputs);
+
+}  // namespace sendspin_cli
