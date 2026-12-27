@@ -18,6 +18,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -55,6 +57,93 @@ TEST(ChannelLayout, ADeviceCarriesTheCountsItHasOutputsFor) {
     EXPECT_EQ(multichannel_counts(7), (std::vector<uint8_t>{6}));
     EXPECT_EQ(multichannel_counts(8), (std::vector<uint8_t>{6, 8}));
     EXPECT_EQ(multichannel_counts(32), (std::vector<uint8_t>{6, 8}));
+}
+
+TEST(ChannelLayout, ADeviceInStreamOrderNeedsNoReorder) {
+    std::vector<uint8_t> order{9};
+    ASSERT_TRUE(channel_order(stream_layout(6), order));
+    EXPECT_TRUE(order.empty());
+    ASSERT_TRUE(channel_order(stream_layout(8), order));
+    EXPECT_TRUE(order.empty());
+}
+
+TEST(ChannelLayout, OrderNamesTheStreamChannelPerDeviceChannel) {
+    // ALSA's own 5.1 order: the back pair before the center and LFE.
+    const std::vector<Speaker> device{Speaker::FrontLeft, Speaker::FrontRight,  Speaker::RearLeft,
+                                      Speaker::RearRight, Speaker::FrontCenter, Speaker::Lfe};
+    std::vector<uint8_t> order;
+    ASSERT_TRUE(channel_order(device, order));
+    EXPECT_EQ(order, (std::vector<uint8_t>{0, 1, 4, 5, 2, 3}));
+}
+
+TEST(ChannelLayout, SevenPointOneOrderCoversAllEightChannels) {
+    const std::vector<Speaker> device{Speaker::SideRight,   Speaker::SideLeft, Speaker::FrontLeft,
+                                      Speaker::FrontRight,  Speaker::RearLeft, Speaker::RearRight,
+                                      Speaker::FrontCenter, Speaker::Lfe};
+    std::vector<uint8_t> order;
+    ASSERT_TRUE(channel_order(device, order));
+    EXPECT_EQ(order, (std::vector<uint8_t>{7, 6, 0, 1, 4, 5, 2, 3}));
+}
+
+TEST(ChannelLayout, OrderRefusesWhatIsNotTheStreamsSpeakers) {
+    std::vector<uint8_t> order{9};
+    // A speaker twice.
+    EXPECT_FALSE(channel_order(
+        std::vector<Speaker>{Speaker::FrontLeft, Speaker::FrontLeft, Speaker::FrontCenter,
+                             Speaker::Lfe, Speaker::RearLeft, Speaker::RearRight},
+        order));
+    EXPECT_TRUE(order.empty());
+    // Side speakers in a 5.1 layout.
+    EXPECT_FALSE(channel_order(
+        std::vector<Speaker>{Speaker::FrontLeft, Speaker::FrontRight, Speaker::FrontCenter,
+                             Speaker::Lfe, Speaker::SideLeft, Speaker::SideRight},
+        order));
+    // A count without a layout.
+    EXPECT_FALSE(
+        channel_order(std::vector<Speaker>{Speaker::FrontLeft, Speaker::FrontRight}, order));
+    EXPECT_FALSE(channel_order(std::vector<Speaker>(9, Speaker::FrontLeft), order));
+}
+
+/// Frames whose every byte names its stream channel in the high nibble and its byte in the low.
+std::vector<uint8_t> tagged_frames(size_t frames, size_t channels, size_t bytes_per_sample) {
+    std::vector<uint8_t> pcm;
+    for (size_t frame = 0; frame < frames; ++frame) {
+        for (size_t channel = 0; channel < channels; ++channel) {
+            for (size_t byte = 0; byte < bytes_per_sample; ++byte) {
+                pcm.push_back(static_cast<uint8_t>((channel << 4U) | byte));
+            }
+        }
+    }
+    return pcm;
+}
+
+TEST(ChannelLayout, ReorderMovesWholeSamplesAtEveryDepth) {
+    const std::vector<uint8_t> order{0, 1, 4, 5, 2, 3};
+    for (const size_t bytes_per_sample : {size_t{1}, size_t{2}, size_t{3}, size_t{4}}) {
+        std::vector<uint8_t> pcm = tagged_frames(3, order.size(), bytes_per_sample);
+        reorder_channels(pcm.data(), 3, bytes_per_sample, order);
+
+        size_t at = 0;
+        for (size_t frame = 0; frame < 3; ++frame) {
+            for (const uint8_t stream_channel : order) {
+                for (size_t byte = 0; byte < bytes_per_sample; ++byte, ++at) {
+                    EXPECT_EQ(pcm[at], static_cast<uint8_t>((stream_channel << 4U) | byte))
+                        << bytes_per_sample << " bytes/sample, frame " << frame;
+                }
+            }
+        }
+    }
+}
+
+TEST(ChannelLayout, ReorderTouchesOnlyTheFramesGiven) {
+    const std::vector<uint8_t> order{7, 6, 0, 1, 4, 5, 2, 3};
+    const std::vector<uint8_t> original = tagged_frames(2, order.size(), 2);
+    std::vector<uint8_t> pcm = original;
+    reorder_channels(pcm.data(), 1, 2, order);
+
+    const size_t frame_bytes = order.size() * 2;
+    EXPECT_EQ(pcm[0], uint8_t{7U << 4U});
+    EXPECT_TRUE(std::equal(pcm.begin() + frame_bytes, pcm.end(), original.begin() + frame_bytes));
 }
 
 }  // namespace

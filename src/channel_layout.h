@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -40,5 +41,15 @@ std::span<const Speaker> stream_layout(uint8_t channels);
 
 /// The 5.1 and 7.1 channel counts a device with `outputs` channels has a speaker each for.
 std::vector<uint8_t> multichannel_counts(uint32_t outputs);
+
+/// Finds the stream channel each device channel plays, from the speaker on each device channel.
+/// @param order One stream channel per device channel; empty when the device is in stream order.
+/// @return false when `device` is not the speakers of a 5.1 or 7.1 stream, each exactly once.
+bool channel_order(std::span<const Speaker> device, std::vector<uint8_t>& order);
+
+/// Rewrites interleaved frames in place from stream order into device order.
+/// @param order From channel_order(): one entry per channel of a frame, at most 8.
+void reorder_channels(uint8_t* data, size_t frames, size_t bytes_per_sample,
+                      std::span<const uint8_t> order);
 
 }  // namespace sendspin_cli

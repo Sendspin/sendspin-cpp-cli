@@ -14,6 +14,7 @@
 
 #include "alsa_sink.h"
 
+#include "channel_layout.h"
 #include "log.h"
 #include "pcm_volume.h"
 
@@ -32,6 +33,7 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -112,6 +114,67 @@ bool alsa_format_for(uint8_t bits_per_sample, snd_pcm_format_t& format) {
     return false;
 }
 
+/// ALSA's own channel order for 7.1; 5.1 is its first six.
+constexpr std::array<Speaker, 8> ALSA_ORDER{
+    Speaker::FrontLeft,   Speaker::FrontRight, Speaker::RearLeft, Speaker::RearRight,
+    Speaker::FrontCenter, Speaker::Lfe,        Speaker::SideLeft, Speaker::SideRight};
+
+/// The Speaker an ALSA channel position names.
+/// @return false for a position no 5.1 or 7.1 stream has.
+bool speaker_for(unsigned int position, Speaker& speaker) {
+    switch (position) {
+        case SND_CHMAP_FL:
+            speaker = Speaker::FrontLeft;
+            return true;
+        case SND_CHMAP_FR:
+            speaker = Speaker::FrontRight;
+            return true;
+        case SND_CHMAP_FC:
+            speaker = Speaker::FrontCenter;
+            return true;
+        case SND_CHMAP_LFE:
+            speaker = Speaker::Lfe;
+            return true;
+        case SND_CHMAP_RL:
+            speaker = Speaker::RearLeft;
+            return true;
+        case SND_CHMAP_RR:
+            speaker = Speaker::RearRight;
+            return true;
+        case SND_CHMAP_SL:
+            speaker = Speaker::SideLeft;
+            return true;
+        case SND_CHMAP_SR:
+            speaker = Speaker::SideRight;
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// The stream channel each channel of a configured PCM plays, as channel_order() gives it.
+/// A PCM whose channel map does not name a 5.1 or 7.1 layout is taken to be in ALSA's own order.
+std::vector<uint8_t> device_channel_order(snd_pcm_t* pcm, const char* name, uint8_t channels) {
+    std::vector<uint8_t> order;
+    if (stream_layout(channels).empty()) {
+        return order;
+    }
+
+    std::vector<unsigned int> positions;
+    snd_pcm_chmap_t* chmap = snd_pcm_get_chmap(pcm);
+    if (chmap != nullptr) {
+        positions.assign(chmap->pos, chmap->pos + chmap->channels);
+        std::free(chmap);
+    }
+    if (positions.size() != channels || !alsa_channel_order(positions, order)) {
+        cli_log(LogLevel::DEBUG,
+                "alsa: '%s' names no %u-channel layout -- assuming ALSA's own channel order", name,
+                channels);
+        channel_order(std::span<const Speaker>(ALSA_ORDER).first(channels), order);
+    }
+    return order;
+}
+
 /// Why a probe could not describe a PCM. Ok is the only value with capabilities behind it.
 enum class ProbeStatus {
     Ok,
@@ -127,6 +190,21 @@ struct ProbeResult {
     /// Empty on anything but Ok.
     SinkCapabilities caps;
 };
+
+/// The PROBE_RATES and PROBE_BIT_DEPTHS a configuration space holds.
+void probe_rates_and_depths(snd_pcm_t* pcm, snd_pcm_hw_params_t* hw, std::vector<uint32_t>& rates,
+                            std::vector<uint8_t>& bit_depths) {
+    for (const uint32_t rate : PROBE_RATES) {
+        if (snd_pcm_hw_params_test_rate(pcm, hw, rate, 0) == 0) {
+            rates.push_back(rate);
+        }
+    }
+    for (size_t i = 0; i < PROBE_BIT_DEPTHS.size(); ++i) {
+        if (snd_pcm_hw_params_test_format(pcm, hw, PROBE_FORMATS[i]) == 0) {
+            bit_depths.push_back(PROBE_BIT_DEPTHS[i]);
+        }
+    }
+}
 
 /// Asks one PCM what it will take without keeping it; failures come back as a status.
 ProbeResult probe_capabilities(const char* name, snd_pcm_stream_t stream) {
@@ -163,16 +241,7 @@ ProbeResult probe_capabilities(const char* name, snd_pcm_stream_t stream) {
             }
         }
     }
-    for (const uint32_t rate : PROBE_RATES) {
-        if (snd_pcm_hw_params_test_rate(pcm, hw, rate, 0) == 0) {
-            result.caps.rates.push_back(rate);
-        }
-    }
-    for (size_t i = 0; i < PROBE_BIT_DEPTHS.size(); ++i) {
-        if (snd_pcm_hw_params_test_format(pcm, hw, PROBE_FORMATS[i]) == 0) {
-            result.caps.bit_depths.push_back(PROBE_BIT_DEPTHS[i]);
-        }
-    }
+    probe_rates_and_depths(pcm, hw, result.caps.rates, result.caps.bit_depths);
     for (const uint8_t count : PROBE_CHANNELS) {
         if (snd_pcm_hw_params_test_channels(pcm, hw, count) == 0) {
             result.caps.channels.push_back(count);
@@ -181,6 +250,37 @@ ProbeResult probe_capabilities(const char* name, snd_pcm_stream_t stream) {
 
     snd_pcm_close(pcm);
     return result;
+}
+
+/// The 5.1 and 7.1 layouts a playback PCM takes as they are, each with the rates and depths it
+/// takes at that channel count; none when it cannot be opened.
+std::vector<MultichannelLayout> probe_multichannel(const char* name) {
+    std::vector<MultichannelLayout> layouts;
+
+    snd_pcm_t* pcm = nullptr;
+    // NO_AUTO_CHANNELS, so a converting PCM answers for its device: `plughw:` takes any count
+    // and drops the channels a stereo card has no output for.
+    if (snd_pcm_open(&pcm, name, SND_PCM_STREAM_PLAYBACK,
+                     SND_PCM_NONBLOCK | SND_PCM_NO_AUTO_CHANNELS) < 0) {
+        return layouts;
+    }
+
+    snd_pcm_hw_params_t* hw = nullptr;
+    snd_pcm_hw_params_alloca(&hw);
+    for (const uint8_t count : multichannel_counts(PROBE_CHANNELS.back())) {
+        if (snd_pcm_hw_params_any(pcm, hw) < 0 ||
+            snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED) < 0 ||
+            snd_pcm_hw_params_set_channels(pcm, hw, count) < 0) {
+            continue;
+        }
+        // With the count set: HDMI takes fewer rates and depths the more channels it carries.
+        MultichannelLayout layout{count, {}, {}};
+        probe_rates_and_depths(pcm, hw, layout.rates, layout.bit_depths);
+        layouts.push_back(std::move(layout));
+    }
+
+    snd_pcm_close(pcm);
+    return layouts;
 }
 
 /// Prints what one PCM will actually take, indented under its name in -l.
@@ -265,13 +365,14 @@ SinkCapabilities AlsaAudioSink::capabilities() const {
     install_alsa_error_handler();
 
     // What this name accepts; a converting plug PCM like `default` reports nearly everything.
-    const ProbeResult result = probe_capabilities(this->device_.c_str(), SND_PCM_STREAM_PLAYBACK);
+    ProbeResult result = probe_capabilities(this->device_.c_str(), SND_PCM_STREAM_PLAYBACK);
     if (result.status != ProbeStatus::Ok) {
         cli_log(LogLevel::DEBUG,
                 "alsa: could not probe '%s' -- advertising everything sendspin-cli can emit",
                 this->device_.c_str());
         return SinkCapabilities::permissive();
     }
+    result.caps.multichannel = probe_multichannel(this->device_.c_str());
     return result.caps;
 }
 
@@ -432,6 +533,7 @@ bool AlsaAudioSink::open_device_(uint32_t sample_rate, uint8_t channels, uint8_t
     this->rate_ = sample_rate;
     this->channels_ = channels;
     this->bits_ = bits_per_sample;
+    this->channel_order_ = device_channel_order(this->pcm_, this->device_.c_str(), channels);
     this->buffer_frames_ = buffer_size;
     this->period_frames_ = period_size;
     this->bytes_per_frame_ =
@@ -457,6 +559,7 @@ void AlsaAudioSink::close_device_() {
     this->rate_ = 0;
     this->channels_ = 0;
     this->bits_ = 0;
+    this->channel_order_.clear();
     this->bytes_per_frame_ = 0;
     this->buffer_frames_ = 0;
     this->period_frames_ = 0;
@@ -624,7 +727,8 @@ size_t AlsaAudioSink::write(const uint8_t* data, size_t length, uint32_t timeout
         const uint64_t start = this->current_multiplier_;
         const uint64_t step = volume_ramp_step(this->rate_);
         const bool steady = start == target;
-        if (!steady || target != Q32_ONE) {
+        const bool reordering = !this->channel_order_.empty();
+        if (!steady || target != Q32_ONE || reordering) {
             this->scaled_.resize(usable);
             if (steady && target == 0) {
                 std::memset(this->scaled_.data(), 0, usable);
@@ -632,6 +736,10 @@ size_t AlsaAudioSink::write(const uint8_t* data, size_t length, uint32_t timeout
                 std::memcpy(this->scaled_.data(), data, usable);
                 apply_volume_ramp(this->scaled_.data(), usable, this->bits_ / 8U, this->channels_,
                                   start, target, step);
+                if (reordering) {
+                    reorder_channels(this->scaled_.data(), usable / bytes_per_frame,
+                                     this->bits_ / 8U, this->channel_order_);
+                }
             }
             src = this->scaled_.data();
         }
@@ -1090,6 +1198,24 @@ bool AlsaAudioSink::playback_switch_(snd_mixer_elem_t* elem) {
         }
     }
     return false;
+}
+
+bool alsa_channel_order(std::span<const unsigned int> positions, std::vector<uint8_t>& order) {
+    order.clear();
+    std::vector<Speaker> device;
+    for (const unsigned int position : positions) {
+        Speaker speaker{};
+        if (!speaker_for(position, speaker)) {
+            return false;
+        }
+        device.push_back(speaker);
+    }
+    if (device.size() == 6) {
+        // A 5.1 device may name its rear pair SL SR.
+        std::replace(device.begin(), device.end(), Speaker::SideLeft, Speaker::RearLeft);
+        std::replace(device.begin(), device.end(), Speaker::SideRight, Speaker::RearRight);
+    }
+    return channel_order(device, order);
 }
 
 bool parse_mixer_curve(const std::string& name, MixerCurve& curve) {
