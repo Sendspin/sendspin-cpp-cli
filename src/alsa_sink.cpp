@@ -372,6 +372,10 @@ SinkCapabilities AlsaAudioSink::capabilities() const {
                 this->device_.c_str());
         return SinkCapabilities::permissive();
     }
+    // 5.1 and 7.1 are offered as layouts only: left among the plain counts, a device without
+    // stereo would advertise the narrowest of them whatever its layouts say.
+    std::erase_if(result.caps.channels,
+                  [](uint8_t count) { return !stream_layout(count).empty(); });
     result.caps.multichannel = probe_multichannel(this->device_.c_str());
     return result.caps;
 }

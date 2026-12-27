@@ -299,28 +299,35 @@ std::string format_list_spec(const std::vector<AudioSupportedFormatObject>& form
 std::vector<AudioSupportedFormatObject> supported_formats(const SinkCapabilities& caps) {
     std::vector<AudioSupportedFormatObject> formats;
 
-    const uint8_t channels = advertised_channels(caps.channels);
-    if (channels == 0) {
-        return formats;
+    const auto add_formats = [&formats](uint8_t count, const std::vector<uint32_t>& device_rates,
+                                        const std::vector<uint8_t>& device_depths) {
+        const std::vector<uint32_t> rates = in_preference_order(device_rates, RATE_PREFERENCE);
+        const std::vector<uint8_t> depths = in_preference_order(device_depths, DEPTH_PREFERENCE);
+        const bool opus_reachable = count <= OPUS_MAX_CHANNELS && contains(rates, OPUS_RATE) &&
+                                    contains(depths, OPUS_BIT_DEPTH);
+
+        for (const SendspinCodecFormat codec : CODEC_PREFERENCE) {
+            if (codec == SendspinCodecFormat::OPUS) {
+                if (opus_reachable) {
+                    formats.push_back({codec, count, OPUS_RATE, OPUS_BIT_DEPTH});
+                }
+                continue;
+            }
+            for (const uint32_t rate : rates) {
+                for (const uint8_t depth : depths) {
+                    formats.push_back({codec, count, rate, depth});
+                }
+            }
+        }
+    };
+
+    // 0 for a device that takes 5.1 or 7.1 only, where the sink lists those as layouts.
+    if (const uint8_t channels = advertised_channels(caps.channels); channels != 0) {
+        add_formats(channels, caps.rates, caps.bit_depths);
     }
-
-    const std::vector<uint32_t> rates = in_preference_order(caps.rates, RATE_PREFERENCE);
-    const std::vector<uint8_t> depths = in_preference_order(caps.bit_depths, DEPTH_PREFERENCE);
-    const bool opus_reachable = channels <= OPUS_MAX_CHANNELS && contains(caps.rates, OPUS_RATE) &&
-                                contains(caps.bit_depths, OPUS_BIT_DEPTH);
-
-    for (const SendspinCodecFormat codec : CODEC_PREFERENCE) {
-        if (codec == SendspinCodecFormat::OPUS) {
-            if (opus_reachable) {
-                formats.push_back({codec, channels, OPUS_RATE, OPUS_BIT_DEPTH});
-            }
-            continue;
-        }
-        for (const uint32_t rate : rates) {
-            for (const uint8_t depth : depths) {
-                formats.push_back({codec, channels, rate, depth});
-            }
-        }
+    // After every stereo entry, so a server that takes the first format it can encode stays there.
+    for (const MultichannelLayout& layout : caps.multichannel) {
+        add_formats(layout.channels, layout.rates, layout.bit_depths);
     }
 
     return formats;

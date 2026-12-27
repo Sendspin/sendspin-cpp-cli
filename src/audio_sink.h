@@ -49,7 +49,8 @@ struct SinkCapabilities {
     std::vector<uint32_t> rates;      ///< ascending, a subset of PROBE_RATES
     std::vector<uint8_t> bit_depths;  ///< ascending, a subset of PROBE_BIT_DEPTHS
     std::vector<uint8_t> channels;    ///< ascending, a subset of PROBE_CHANNELS
-    /// The 5.1 and 7.1 layouts the sink plays, 5.1 first.
+    /// The 5.1 and 7.1 layouts the sink plays, 5.1 first. A sink that states them here leaves
+    /// those counts out of `channels`, unless its device always takes stereo.
     std::vector<MultichannelLayout> multichannel{};
 
     /// All three ladders in full: for device-less sinks and devices that cannot be probed.

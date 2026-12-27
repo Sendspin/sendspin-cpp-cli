@@ -242,6 +242,36 @@ The player refuses to start if any listed format is not among those it advertise
 the device, and the error names every one that is missing. Run `sendspin-cli -l` to see
 what the device accepts.
 
+## 5.1 and 7.1 output
+
+On Linux the player plays a six- or eight-channel stream with each channel on its own
+speaker. It offers those formats, as FLAC and PCM, after all its stereo formats: a server
+that takes the first format it can encode stays on stereo, and one that knows about 5.1
+and 7.1 can send them. The startup log shows what is offered:
+
+```text
+Advertising 193 formats for 'pulse': FLAC 2/6/8ch 16/24/32/8-bit @ 48000/44100/... Hz; ...
+```
+
+Whether they are offered depends on the output:
+
+- `pulse` and `pipewire`: when the sink the player plays on, the one `-o` names or else
+  the default, has six or eight channels itself. On a stereo sink the player stays
+  stereo, so put the sound card on its 5.1 or 7.1 profile first, e.g.
+  `pactl set-card-profile <card> output:hdmi-surround`. The sound server puts each
+  channel on the speaker of the same name.
+- ALSA: when the PCM takes six or eight channels without converting them, such as
+  `surround51`, `surround71`, `hdmi:`, or `hw:` and `plughw:` on a card with that many
+  outputs. They are offered at the rates and bit depths the PCM takes with that many
+  channels, which on HDMI can be fewer than in stereo. The player reads the PCM's channel
+  map and writes the channels in that order; without one it uses ALSA's own order. On a
+  stereo card `default` and `plughw:` stay stereo: ALSA would play the first two channels
+  there and drop the rest.
+- `coreaudio`, `portaudio`, `null` and `stdout` stay stereo.
+
+A stream's channels arrive in FLAC's order: front left, front right, center, LFE, rear
+left, rear right, then side left and side right for 7.1.
+
 ## Identity
 
 The client id a server files this player's volume, group, and pairing under is the public

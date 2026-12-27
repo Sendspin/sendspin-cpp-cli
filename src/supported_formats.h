@@ -27,7 +27,8 @@ namespace sendspin_cli {
 
 /// The formats to advertise for a sink with these capabilities, in priority order.
 /// @return FLAC, then OPUS (48 kHz/16-bit, up to stereo), then PCM, each by preferred rate and
-/// depth. Empty when `caps` has an empty axis.
+/// depth; then the same for each 5.1 and 7.1 layout the sink places, at that layout's rates and
+/// depths. Empty when `caps` has an empty axis and no layout.
 std::vector<sendspin::AudioSupportedFormatObject> supported_formats(const SinkCapabilities& caps);
 
 /// Parses one --audio-format spec, `codec:rate:depth:channels`, e.g. `flac:48000:24:2`.
