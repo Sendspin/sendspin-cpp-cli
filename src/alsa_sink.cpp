@@ -153,10 +153,16 @@ bool speaker_for(unsigned int position, Speaker& speaker) {
 }
 
 /// The stream channel each channel of a configured PCM plays, as channel_order() gives it.
-/// A PCM whose channel map does not name a 5.1 or 7.1 layout is taken to be in ALSA's own order.
-std::vector<uint8_t> device_channel_order(snd_pcm_t* pcm, const char* name, uint8_t channels) {
+/// A --channel-map of that many speakers wins over the PCM's own channel map, and a PCM whose
+/// channel map does not name a 5.1 or 7.1 layout is taken to be in ALSA's own order.
+std::vector<uint8_t> device_channel_order(snd_pcm_t* pcm, const char* name, uint8_t channels,
+                                          std::span<const Speaker> channel_map) {
     std::vector<uint8_t> order;
     if (stream_layout(channels).empty()) {
+        return order;
+    }
+    if (channel_map.size() == channels) {
+        channel_order(channel_map, order);
         return order;
     }
 
@@ -254,7 +260,9 @@ ProbeResult probe_capabilities(const char* name, snd_pcm_stream_t stream) {
 
 /// The 5.1 and 7.1 layouts a playback PCM takes as they are, each with the rates and depths it
 /// takes at that channel count; none when it cannot be opened.
-std::vector<MultichannelLayout> probe_multichannel(const char* name) {
+/// @param channel_map A --channel-map, which leaves only the count it names; empty for none.
+std::vector<MultichannelLayout> probe_multichannel(const char* name,
+                                                   std::span<const Speaker> channel_map) {
     std::vector<MultichannelLayout> layouts;
 
     snd_pcm_t* pcm = nullptr;
@@ -267,7 +275,7 @@ std::vector<MultichannelLayout> probe_multichannel(const char* name) {
 
     snd_pcm_hw_params_t* hw = nullptr;
     snd_pcm_hw_params_alloca(&hw);
-    for (const uint8_t count : multichannel_counts(PROBE_CHANNELS.back())) {
+    for (const uint8_t count : multichannel_counts(PROBE_CHANNELS.back(), channel_map)) {
         if (snd_pcm_hw_params_any(pcm, hw) < 0 ||
             snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED) < 0 ||
             snd_pcm_hw_params_set_channels(pcm, hw, count) < 0) {
@@ -315,11 +323,12 @@ void install_alsa_error_handler() {
 }
 
 AlsaAudioSink::AlsaAudioSink(std::string device, uint32_t buffer_ms, std::string mixer_spec,
-                             MixerCurve curve)
+                             MixerCurve curve, std::vector<Speaker> channel_map)
     : device_(std::move(device)),
       buffer_ms_(buffer_ms),
       mixer_spec_(std::move(mixer_spec)),
-      mixer_curve_(curve) {
+      mixer_curve_(curve),
+      channel_map_(std::move(channel_map)) {
     if (!this->mixer_spec_.empty()) {
         install_alsa_error_handler();
         // Held open for the run, so poll() can watch it for changes made outside this process.
@@ -376,7 +385,7 @@ SinkCapabilities AlsaAudioSink::capabilities() const {
     // stereo would advertise the narrowest of them whatever its layouts say.
     std::erase_if(result.caps.channels,
                   [](uint8_t count) { return !stream_layout(count).empty(); });
-    result.caps.multichannel = probe_multichannel(this->device_.c_str());
+    result.caps.multichannel = probe_multichannel(this->device_.c_str(), this->channel_map_);
     return result.caps;
 }
 
@@ -537,7 +546,8 @@ bool AlsaAudioSink::open_device_(uint32_t sample_rate, uint8_t channels, uint8_t
     this->rate_ = sample_rate;
     this->channels_ = channels;
     this->bits_ = bits_per_sample;
-    this->channel_order_ = device_channel_order(this->pcm_, this->device_.c_str(), channels);
+    this->channel_order_ =
+        device_channel_order(this->pcm_, this->device_.c_str(), channels, this->channel_map_);
     this->buffer_frames_ = buffer_size;
     this->period_frames_ = period_size;
     this->bytes_per_frame_ =

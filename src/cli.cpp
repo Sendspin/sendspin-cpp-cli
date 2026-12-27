@@ -76,6 +76,7 @@ enum LongOnly {
     OPT_MANUFACTURER,
     OPT_PRODUCT_NAME,
     OPT_AUDIO_FORMAT,
+    OPT_CHANNEL_MAP,
     OPT_ALLOW_UNPAIRED,
     OPT_INPUT,
     OPT_PAIRING_CODE,
@@ -122,6 +123,7 @@ const std::vector<SettableOption>& settable_options() {
         {Opt::Manufacturer, "manufacturer", "--manufacturer"},
         {Opt::ProductName, "product-name", "--product-name"},
         {Opt::AudioFormat, "audio-format", "--audio-format"},
+        {Opt::ChannelMap, "channel-map", "--channel-map"},
         {Opt::AllowUnpaired, "allow-unpaired", "--allow-unpaired"},
         {Opt::PairingCode, "pairing-code", "--pairing-code"},
         {Opt::FixedVolume, "fixed-volume", "--fixed-volume"},
@@ -429,6 +431,14 @@ bool apply_option(const SettableOption& option, const std::string& value, Option
             }
             break;
         }
+        case Opt::ChannelMap: {
+            std::string reason;
+            if (!parse_channel_map(value, out.channel_map, reason)) {
+                error = "invalid --channel-map '" + value + "': " + reason;
+                return false;
+            }
+            break;
+        }
         case Opt::NoMdns:
             if (!parse_bool(value, out.no_mdns)) {
                 error = "invalid --no-mdns '" + value + "' -- expected true or false";
@@ -656,6 +666,7 @@ bool parse_options(int argc, char* argv[], Options& out, std::FILE* err) {
         {"manufacturer", required_argument, nullptr, OPT_MANUFACTURER},
         {"product-name", required_argument, nullptr, OPT_PRODUCT_NAME},
         {"audio-format", required_argument, nullptr, OPT_AUDIO_FORMAT},
+        {"channel-map", required_argument, nullptr, OPT_CHANNEL_MAP},
         {"allow-unpaired", no_argument, nullptr, OPT_ALLOW_UNPAIRED},
         {"pairing-code", required_argument, nullptr, OPT_PAIRING_CODE},
         {"fixed-volume", no_argument, nullptr, OPT_FIXED_VOLUME},
@@ -833,6 +844,9 @@ bool parse_options(int argc, char* argv[], Options& out, std::FILE* err) {
             case OPT_AUDIO_FORMAT:
                 apply(Opt::AudioFormat, optarg);
                 break;
+            case OPT_CHANNEL_MAP:
+                apply(Opt::ChannelMap, optarg);
+                break;
             case OPT_INPUT:
                 apply(Opt::Input, optarg);
                 break;
@@ -984,7 +998,7 @@ bool parse_options(int argc, char* argv[], Options& out, std::FILE* err) {
             Opt::OutputDelay,    Opt::HookStart,     Opt::HookStop,    Opt::ClientId,
             Opt::Manufacturer,   Opt::ProductName,   Opt::AudioFormat, Opt::AllowUnpaired,
             Opt::Input,          Opt::PairingCode,   Opt::FixedVolume, Opt::AlsaMixer,
-            Opt::AlsaMixerCurve, Opt::ReleaseDevice,
+            Opt::AlsaMixerCurve, Opt::ReleaseDevice, Opt::ChannelMap,
         };
         for (Opt opt : DAEMON_ONLY) {
             if (out.was_given(opt)) {
@@ -1168,6 +1182,14 @@ void print_usage(std::FILE* out, const char* prog) {
     std::fprintf(out, "                exclusive. A listed format the advertised list does\n");
     std::fprintf(out, "                not carry refuses to start -- run -l to see what the\n");
     std::fprintf(out, "                device reports -- not the same set as what goes out\n");
+    std::fprintf(out, "  --channel-map <speaker,...>\n");
+    std::fprintf(out, "                The speaker on each output of a 5.1 or 7.1 device, in\n");
+    std::fprintf(out, "                the device's output order, e.g. fl,fr,rl,rr,fc,lfe:\n");
+    std::fprintf(out, "                fl fr fc lfe rl rr, and sl sr for 7.1. For a device\n");
+    std::fprintf(out, "                that plays channels on the wrong speakers. Only that\n");
+    std::fprintf(out, "                layout is then offered next to stereo, and a device\n");
+    std::fprintf(out, "                that cannot play it refuses to start. ALSA, PulseAudio\n");
+    std::fprintf(out, "                and PipeWire outputs only\n");
     std::fprintf(out, "  --output-delay <ms>\n");
     std::fprintf(out, "                How much latency this endpoint's hardware adds AFTER the\n");
     std::fprintf(out, "                audio port -- an amplifier, an external speaker, a DSP.\n");

@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "channel_layout.h"
+
 #include <sendspin/client.h>
 #include <sendspin/config.h>
 
@@ -82,6 +84,7 @@ enum class Opt : unsigned {
     Manufacturer,    ///< --manufacturer
     ProductName,     ///< --product-name
     AudioFormat,     ///< --audio-format
+    ChannelMap,      ///< --channel-map
     AllowUnpaired,   ///< --allow-unpaired
     Input,           ///< --input
     PairingCode,     ///< --pairing-code
@@ -92,6 +95,9 @@ enum class Opt : unsigned {
     TokenEndpoint,   ///< --pairing-token-endpoint
     KeepAlive,       ///< --keep-output-alive
 };
+
+// Options records which were given in a 64-bit mask, one bit each; KeepAlive is the last.
+static_assert(static_cast<unsigned>(Opt::KeepAlive) < 64);
 
 /// Everything the flag surface configures.
 struct Options {
@@ -159,6 +165,10 @@ struct Options {
     /// --audio-format <codec:rate:depth:channels>[,...]: preferred formats, in priority order.
     std::vector<sendspin::AudioSupportedFormatObject> audio_formats;
 
+    /// --channel-map <speaker,...>: the speaker on each output of a 5.1 or 7.1 device, in output
+    /// order; empty leaves the placement to the backend.
+    std::vector<Speaker> channel_map;
+
     /// --state-dir <dir>: where remembered state lives; empty uses state_store_path()'s search.
     std::string state_dir;
 
@@ -204,11 +214,11 @@ struct Options {
     }
 
 private:
-    static constexpr uint32_t bit(Opt opt) {
-        return 1U << static_cast<unsigned>(opt);
+    static constexpr uint64_t bit(Opt opt) {
+        return uint64_t{1} << static_cast<unsigned>(opt);
     }
 
-    uint32_t given_{0};
+    uint64_t given_{0};
 };
 
 /// Parses and validates argv into `out`; with -z, relative paths are made absolute.

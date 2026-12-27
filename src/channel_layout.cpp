@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <utility>
 
 namespace sendspin_cli {
 
@@ -28,6 +29,9 @@ constexpr std::array<Speaker, 8> STREAM_ORDER{
     Speaker::RearLeft,  Speaker::RearRight,  Speaker::SideLeft,    Speaker::SideRight};
 
 constexpr std::array<uint8_t, 2> MULTICHANNEL_COUNTS{6, 8};
+
+/// How --channel-map spells each Speaker, indexed by its value.
+constexpr std::array<const char*, 8> SPEAKER_NAMES{"fl", "fr", "fc", "lfe", "rl", "rr", "sl", "sr"};
 
 /// Widest sample the decoders emit, in bytes.
 constexpr size_t MAX_BYTES_PER_SAMPLE = 4;
@@ -43,14 +47,42 @@ std::span<const Speaker> stream_layout(uint8_t channels) {
     return {};
 }
 
-std::vector<uint8_t> multichannel_counts(uint32_t outputs) {
+std::vector<uint8_t> multichannel_counts(uint32_t outputs, std::span<const Speaker> map) {
     std::vector<uint8_t> counts;
     for (const uint8_t count : MULTICHANNEL_COUNTS) {
-        if (count <= outputs) {
+        if (count <= outputs && (map.empty() || map.size() == count)) {
             counts.push_back(count);
         }
     }
     return counts;
+}
+
+bool parse_channel_map(const std::string& list, std::vector<Speaker>& out, std::string& error) {
+    std::vector<Speaker> map;
+    size_t begin = 0;
+    while (true) {
+        const size_t comma = list.find(',', begin);
+        const std::string name = list.substr(begin, comma - begin);
+        const auto known = std::find(SPEAKER_NAMES.begin(), SPEAKER_NAMES.end(), name);
+        if (known == SPEAKER_NAMES.end()) {
+            error = "unknown speaker '" + name + "' -- expected fl, fr, fc, lfe, rl, rr, sl or sr";
+            return false;
+        }
+        map.push_back(static_cast<Speaker>(known - SPEAKER_NAMES.begin()));
+        if (comma == std::string::npos) {
+            break;
+        }
+        begin = comma + 1;
+    }
+
+    std::vector<uint8_t> order;
+    if (!channel_order(map, order)) {
+        error = "expected the six speakers of 5.1 (fl, fr, fc, lfe, rl, rr) or the eight of 7.1 "
+                "(those and sl, sr), each once, in the order of the device's outputs";
+        return false;
+    }
+    out = std::move(map);
+    return true;
 }
 
 bool channel_order(std::span<const Speaker> device, std::vector<uint8_t>& order) {

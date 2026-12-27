@@ -93,6 +93,7 @@ void sink_info_cb(pa_context* /*context*/, const pa_sink_info* info, int eol, vo
     entry.description = (info->description != nullptr) ? info->description : "";
     entry.monitor_source = (info->monitor_source_name != nullptr) ? info->monitor_source_name : "";
     entry.spec = info->sample_spec;
+    entry.channel_map = info->channel_map;
     query->sinks.push_back(std::move(entry));
 }
 
@@ -306,15 +307,17 @@ std::string PulseConnection::server_name() const {
     return (server != nullptr) ? server : "(no server)";
 }
 
-PulseAudioSink::PulseAudioSink(std::string device, uint32_t buffer_ms)
-    : device_(std::move(device)), buffer_ms_(buffer_ms) {
+PulseAudioSink::PulseAudioSink(std::string device, uint32_t buffer_ms,
+                               std::vector<Speaker> channel_map)
+    : device_(std::move(device)), buffer_ms_(buffer_ms), channel_map_(std::move(channel_map)) {
     std::string error;
     if (!this->conn_.connect(error)) {
         // Degrade to discarding; configure() reconnects.
         cli_log(LogLevel::ERROR, "pulse: %s", error.c_str());
         return;
     }
-    this->multichannel_ = multichannel_counts(this->sink_channels_());
+    this->sink_map_ = this->sink_channel_map_();
+    this->multichannel_ = multichannel_counts(this->sink_map_.channels, this->channel_map_);
 }
 
 PulseAudioSink::~PulseAudioSink() {
@@ -743,7 +746,7 @@ bool PulseAudioSink::open_stream_(uint32_t sample_rate, uint8_t channels, uint8_
     attr.minreq = static_cast<uint32_t>(-1);
     attr.fragsize = static_cast<uint32_t>(-1);
 
-    const auto flags = static_cast<pa_stream_flags_t>(
+    auto flags = static_cast<pa_stream_flags_t>(
         PA_STREAM_ADJUST_LATENCY | PA_STREAM_INTERPOLATE_TIMING | PA_STREAM_AUTO_TIMING_UPDATE);
     const char* device = this->device_.empty() ? nullptr : this->device_.c_str();
 
@@ -754,6 +757,14 @@ bool PulseAudioSink::open_stream_(uint32_t sample_rate, uint8_t channels, uint8_
     map.channels = static_cast<uint8_t>(layout.size());
     for (size_t i = 0; i < layout.size(); ++i) {
         map.map[i] = SPEAKER_POSITIONS[static_cast<size_t>(layout[i])];
+    }
+    // Under a --channel-map stage_() does the placing: the stream takes the names of the sink's
+    // own channels, so that pairing by name is pairing by output, and nothing is mixed.
+    this->channel_order_.clear();
+    if (this->channel_map_.size() == channels && this->sink_map_.channels >= channels) {
+        channel_order(this->channel_map_, this->channel_order_);
+        std::copy_n(this->sink_map_.map, channels, map.map);
+        flags = static_cast<pa_stream_flags_t>(flags | PA_STREAM_NO_REMIX_CHANNELS);
     }
 
     {
@@ -897,10 +908,10 @@ void PulseAudioSink::report_failed_recovery_(const std::string& reason) {
             retrying ? " -- trying again shortly" : " -- discarding until the next stream");
 }
 
-uint32_t PulseAudioSink::sink_channels_() {
+pa_channel_map PulseAudioSink::sink_channel_map_() {
     std::vector<PulseSinkInfo> sinks;
     if (!list_sinks(this->conn_, sinks)) {
-        return 0;
+        return {};
     }
     const bool has_multichannel = std::any_of(
         sinks.begin(), sinks.end(),
@@ -912,7 +923,7 @@ uint32_t PulseAudioSink::sink_channels_() {
     }
     const auto sink = std::find_if(sinks.begin(), sinks.end(),
                                    [&target](const PulseSinkInfo& s) { return s.name == target; });
-    return (sink != sinks.end()) ? sink->spec.channels : 0;
+    return (sink != sinks.end()) ? sink->channel_map : pa_channel_map{};
 }
 
 bool PulseAudioSink::stream_alive_() const {
@@ -925,7 +936,8 @@ const uint8_t* PulseAudioSink::stage_(const uint8_t* data, size_t frames, uint64
     const bool scaling = (start != target) || (target != Q32_ONE);
     // 8-bit always needs the copy to flip the sign bit.
     const bool converting = this->bits_ == 8;
-    if (!scaling && !converting) {
+    const bool reordering = !this->channel_order_.empty();
+    if (!scaling && !converting && !reordering) {
         return data;
     }
 
@@ -934,6 +946,9 @@ const uint8_t* PulseAudioSink::stage_(const uint8_t* data, size_t frames, uint64
     if (scaling) {
         apply_volume_ramp(this->scratch_.data(), bytes, this->bits_ / 8U, this->channels_, start,
                           target, this->ramp_step_);
+    }
+    if (reordering) {
+        reorder_channels(this->scratch_.data(), frames, this->bits_ / 8U, this->channel_order_);
     }
     if (converting) {
         for (uint8_t& sample : this->scratch_) {

@@ -305,6 +305,7 @@ std::unique_ptr<AudioSink> make_audio_sink(const std::string& device,
                                            [[maybe_unused]] uint32_t buffer_ms,
                                            [[maybe_unused]] const std::string& alsa_mixer,
                                            [[maybe_unused]] const std::string& alsa_mixer_curve,
+                                           [[maybe_unused]] const std::vector<Speaker>& channel_map,
                                            std::string& error) {
     DeviceSpec spec;
     if (!resolve_device_spec(device, spec, error)) {
@@ -329,7 +330,8 @@ std::unique_ptr<AudioSink> make_audio_sink(const std::string& device,
             // The parser already rejected an unknown name, so this cannot fail here.
             MixerCurve curve = MixerCurve::kSpec;
             parse_mixer_curve(alsa_mixer_curve, curve);
-            return std::make_unique<AlsaAudioSink>(spec.device, buffer_ms, alsa_mixer, curve);
+            return std::make_unique<AlsaAudioSink>(spec.device, buffer_ms, alsa_mixer, curve,
+                                                   channel_map);
 #else
             break;  // unreachable: resolve_device_spec() never yields Alsa without the backend
 #endif
@@ -358,7 +360,7 @@ std::unique_ptr<AudioSink> make_audio_sink(const std::string& device,
             if (!PulseAudioSink::probe(spec.device, error)) {
                 return nullptr;
             }
-            return std::make_unique<PulseAudioSink>(spec.device, buffer_ms);
+            return std::make_unique<PulseAudioSink>(spec.device, buffer_ms, channel_map);
 #else
             break;  // unreachable, for the same reason as Alsa above
 #endif
@@ -367,7 +369,7 @@ std::unique_ptr<AudioSink> make_audio_sink(const std::string& device,
             if (!PipeWireSink::probe(spec.device, error)) {
                 return nullptr;
             }
-            return std::make_unique<PipeWireSink>(spec.device, buffer_ms);
+            return std::make_unique<PipeWireSink>(spec.device, buffer_ms, channel_map);
 #else
             break;  // unreachable, for the same reason as Alsa above
 #endif
