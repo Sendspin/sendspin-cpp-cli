@@ -748,13 +748,17 @@ jobs:
 
             # The container has no systemd; stand-ins reach the path that writes the config.
             mkdir -p /run/systemd/system
-            printf "%s\n" "#!/bin/sh" "case \"\$1\" in is-*) exit 1 ;; esac" >/usr/bin/systemctl
+            printf "%s\n" "#!/bin/sh" \
+              "echo \"\$*\" >>/tmp/systemctl.log" \
+              "case \"\$1\" in is-enabled) exit 1 ;; is-active) test -f /tmp/started ;; restart) touch /tmp/started ;; esac" \
+              >/usr/bin/systemctl
             printf "%s\n" "#!/bin/sh" \
               "getent passwd sendspin-cli >/dev/null || useradd --system --no-create-home sendspin-cli" \
               >/usr/bin/systemd-sysusers
             chmod +x /usr/bin/systemctl /usr/bin/systemd-sysusers
             conf=/etc/sendspin-cli.conf
             install_with() {
+              : >/tmp/systemctl.log
               SENDSPIN_CLI_TARBALL="$TARBALL" /src/scripts/get_started_linux.sh --yes "$@" </dev/null 2>&1 |
                 tee /tmp/install.log
             }
@@ -762,6 +766,10 @@ jobs:
             rm -f "$conf"
             install_with
             grep -qx "allow-unpaired = true" "$conf" || fail "--yes on a fresh install did not allow unpaired"
+            ! grep -Eq "^(enable|disable|start|restart) " /tmp/systemctl.log ||
+              fail "the installer activated a service without an output"
+            grep -q "systemctl enable --now sendspin-cli" /tmp/install.log ||
+              fail "missing instructions for finishing setup"
 
             install_with --no-allow-unpaired
             grep -q "already sets allow-unpaired, so --no-allow-unpaired is ignored" /tmp/install.log ||
@@ -771,6 +779,33 @@ jobs:
             rm -f "$conf"
             install_with --no-allow-unpaired
             grep -qx "allow-unpaired = false" "$conf" || fail "--no-allow-unpaired did not write false"
+
+            install_with --output null
+            grep -qx "enable sendspin-cli" /tmp/systemctl.log || fail "configured service not enabled"
+            grep -qx "restart sendspin-cli" /tmp/systemctl.log || fail "configured service not started"
+            install_with
+            grep -qx "restart sendspin-cli" /tmp/systemctl.log || fail "upgrade ignored configured output"
+
+            # Simulate an enabled user service while installing the system service.
+            printf "%s\n" "#!/bin/sh" "shift 2; exec \"\$@\"" >/usr/bin/sudo
+            chmod +x /usr/bin/sudo
+            export SUDO_USER=nobody
+            rm -f "$conf"
+            install_with --system-service
+            grep -q -- "bash -s -- --system-service" /tmp/install.log || fail "missing switch instructions"
+            ! grep -q "enable --now" /tmp/install.log || fail "suggested competing services"
+
+            printf "output = null\n output =  \n#output = default\n" >"$conf"
+            ! install_with --system-service || fail "accepted a blank final output"
+            grep -q "empty output" /tmp/install.log || fail "missing blank output diagnostic"
+            ! grep -Eq "(^| )(disable|enable|restart) " /tmp/systemctl.log ||
+              fail "changed services with a blank final output"
+
+            printf "output =\noutput = null\n#output =\n" >"$conf"
+            install_with --system-service
+            grep -qx -- "--user disable --now sendspin-cli" /tmp/systemctl.log ||
+              fail "did not stop the competing user service"
+            grep -qx "restart sendspin-cli" /tmp/systemctl.log || fail "ignored final valid output"
 
             ! /src/scripts/get_started_linux.sh --allow-unpaired --no-allow-unpaired </dev/null \
               >/tmp/install.log 2>&1 || fail "contradicting unpaired flags were accepted"

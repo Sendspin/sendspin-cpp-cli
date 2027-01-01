@@ -79,7 +79,7 @@ Usage: get_started_linux.sh [--version <tag>] [--name <name>] [--output <device>
   --yes             do not ask anything: run the root commands as printed, and take the
                     name and the output only from the flags above. Required when there
                     is no terminal to ask on. Without --output and with none configured,
-                    the service is enabled and not started
+                    the installer leaves service activation unchanged
 
 Piped, flags follow `bash -s --`:
 
@@ -387,7 +387,7 @@ main() {
                 shift 2
                 ;;
             --output)
-                { [ "$#" -ge 2 ] && [ -n "$2" ]; } || fail '--output needs a device, e.g. --output hw:1,0'
+                { [ "$#" -ge 2 ] && [[ "$2" =~ [^[:space:]] ]]; } || fail '--output needs a device, e.g. --output hw:1,0'
                 want_output=$2
                 shift 2
                 ;;
@@ -727,6 +727,12 @@ main() {
     CONFIG_HAS_OUTPUT='no'
     if [ "$HAVE_SYSTEMD" = 'yes' ]; then
         if config_sets output; then
+            # Like the CLI, use only the last assignment.
+            as_owner awk '
+                /^[[:space:]]*output[[:space:]]*=/ { valid = /=[[:space:]]*[^[:space:]]/ }
+                END { exit !valid }
+            ' "$CONFIG" ||
+                fail "empty output in $CONFIG; set a device or comment out the line"
             CONFIG_HAS_OUTPUT='yes'
             [ -z "$want_output" ] || say "  note: $CONFIG already sets an output, so --output is ignored"
         elif [ -n "$want_output" ]; then
@@ -753,6 +759,10 @@ main() {
         fi
     fi
     readonly NAME_FROM OUTPUT_FROM UNPAIRED_FROM CONFIG_HAS_OUTPUT
+    local may_start='no'
+    if [ "$CONFIG_HAS_OUTPUT" = 'yes' ] || [ "$OUTPUT_FROM" != 'none' ]; then
+        may_start='yes'
+    fi
 
     WRITE_CONFIG='no'
     if [ "$CONFIG_EXISTS" != 'yes' ] || [ "$NAME_FROM" != 'none' ] || [ "$OUTPUT_FROM" != 'none' ] ||
@@ -800,19 +810,19 @@ main() {
             say "  ${SUDO_P}systemd-sysusers"
         fi
         say "  ${SUDO_P}systemctl daemon-reload"
-        say "  ${SUDO_P}systemctl enable $UNIT"
         if [ "$CONFIG_HAS_OUTPUT" != 'yes' ] && [ "$OUTPUT_FROM" != 'flag' ]; then
             say "  ${SUDO_P}$BINARY -l"
         fi
         if [ "$WRITE_CONFIG" = 'yes' ]; then
             say "  ${SUDO_P}${WRITE_SYSTEM_CONFIG[*]}"
         fi
-        if [ "$CONFIG_HAS_OUTPUT" = 'yes' ] || [ "$OUTPUT_FROM" != 'none' ]; then
+        if [ "$may_start" = 'yes' ]; then
+            say "  ${SUDO_P}systemctl enable $UNIT"
             say "  ${SUDO_P}systemctl restart $UNIT"
         fi
     else
         say "  ${SUDO_P}systemctl daemon-reload"
-        if [ "$SYSTEM_UNIT_ON" = 'yes' ]; then
+        if [ "$may_start" = 'yes' ] && [ "$SYSTEM_UNIT_ON" = 'yes' ]; then
             say "  ${SUDO_P}systemctl disable --now $UNIT"
         fi
         if [ "$NEED_LINGER" = 'yes' ]; then
@@ -849,20 +859,17 @@ main() {
                 *) say 'the flags you passed filled in. The lines it sets are printed before it is copied.' ;;
             esac
         fi
-        if [ "$CONFIG_HAS_OUTPUT" != 'yes' ] && [ "$OUTPUT_FROM" = 'none' ]; then
-            say "No 'output' is set in $SYSTEM_CONFIG and none was passed, so the unit is enabled"
-            say "but NOT started: a system unit has no session for ALSA's 'default' to follow, and"
-            say 'it would fail and be retried every five seconds. The device list is printed instead.'
-        fi
-        if [ "$USER_UNIT_ON" = 'yes' ]; then
-            say "Your user service is stopped and disabled first, since both listen on one port:"
+        if [ "$may_start" = 'yes' ] && [ "$USER_UNIT_ON" = 'yes' ]; then
+            say "Before activating the system service, the installer stops the user service:"
             say "  ${USER_P}systemctl --user disable --now $UNIT"
         fi
     elif [ "$MODE" = 'user' ]; then
-        say "The rest runs as $TARGET_USER, not root: the config at $CONFIG,"
-        say "and '${USER_P}systemctl --user enable $UNIT' and 'restart'."
-        if [ "$SYSTEM_UNIT_ON" = 'yes' ]; then
-            say 'The system service is stopped and disabled, since both listen on one port.'
+        say "The config at $CONFIG is written as $TARGET_USER, not root."
+        if [ "$may_start" = 'yes' ]; then
+            say "Activation runs '${USER_P}systemctl --user enable $UNIT' and 'restart'."
+            if [ "$SYSTEM_UNIT_ON" = 'yes' ]; then
+                say 'The system service is stopped and disabled, since both listen on one port.'
+            fi
         fi
         if [ "$NEED_LINGER" = 'yes' ]; then
             say "'enable-linger' keeps your user services running while you are logged out."
@@ -871,6 +878,11 @@ main() {
             say "The audio group is what opens a sound card directly (hw:...); it applies from your"
             say 'next login. PipeWire and PulseAudio outputs do not need it.'
         fi
+    fi
+    if [ "$HAVE_SYSTEMD" = 'yes' ] && [ "$may_start" = 'no' ]; then
+        say "No output selected. The installer will not enable, stop or start either service."
+    elif [ "$OUTPUT_FROM" = 'ask' ] && [ "$MODE" = 'system' ]; then
+        say 'Service activation and switching only happen if you choose an output.'
     fi
     say 'Everything else this script does is reading.'
 
@@ -951,18 +963,8 @@ main() {
         fi
 
         as_root systemctl daemon-reload
-        if [ "$USER_UNIT_ON" = 'yes' ]; then
-            as_user systemctl --user disable --now "$UNIT"
-            say "  stopped: $TARGET_USER's user service, which would hold the same port"
-        fi
-        as_root systemctl enable "$UNIT"
-        say "  enabled: $UNIT starts on boot"
     else
         as_root systemctl daemon-reload
-        if [ "$SYSTEM_UNIT_ON" = 'yes' ]; then
-            as_root systemctl disable --now "$UNIT"
-            say '  stopped: the system service, which would hold the same port'
-        fi
         if [ "$NEED_LINGER" = 'yes' ]; then
             as_root loginctl enable-linger "$TARGET_USER"
             say "  linger:  $TARGET_USER's services keep running after logout"
@@ -995,8 +997,6 @@ main() {
             say "  unit:    $own_unit (this release ships none of its own)"
         fi
         as_user systemctl --user daemon-reload
-        as_user systemctl --user enable "$UNIT"
-        say "  enabled: $UNIT starts with $TARGET_USER's user manager, at boot"
     fi
 
     # Name and output
@@ -1029,7 +1029,9 @@ main() {
                 say ''
                 ask '  Output: '
             fi
-            OUTPUT=$REPLY
+            if [[ "$REPLY" =~ [^[:space:]] ]]; then
+                OUTPUT=$REPLY
+            fi
             ;;
     esac
     ALLOW_UNPAIRED=''
@@ -1093,6 +1095,14 @@ main() {
 
     STARTED='no'
     if [ "$CONFIG_HAS_OUTPUT" = 'yes' ] || [ -n "$OUTPUT" ]; then
+        # Both units listen on the same port. Switch only once the replacement is configured.
+        if [ "$MODE" = 'system' ] && [ "$USER_UNIT_ON" = 'yes' ]; then
+            as_user systemctl --user disable --now "$UNIT"
+        elif [ "$MODE" = 'user' ] && [ "$SYSTEM_UNIT_ON" = 'yes' ]; then
+            as_root systemctl disable --now "$UNIT"
+        fi
+        ctl enable "$UNIT"
+        say "  enabled: $UNIT starts on boot"
         STARTED='yes'
         start_and_report
     elif [ "$OUTPUT_FROM" = 'none' ]; then
@@ -1108,9 +1118,16 @@ main() {
         say ''
         say "       ${OWNER_P}nano $CONFIG        # output = hw:1,0"
         say ''
-        say '  2. Start it:'
-        say ''
-        say "       $CTL_P start $UNIT"
+        if { [ "$MODE" = 'system' ] && [ "$USER_UNIT_ON" = 'yes' ]; } ||
+            { [ "$MODE" = 'user' ] && [ "$SYSTEM_UNIT_ON" = 'yes' ]; }; then
+            say '  2. Re-run the installer to stop the other service before switching:'
+            say ''
+            say "       curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/get_started_linux.sh | bash -s -- --$MODE-service"
+        else
+            say '  2. Enable and start the service:'
+            say ''
+            say "       $CTL_P enable --now $UNIT"
+        fi
         say ''
         say '  3. Then pair it, as below.'
         say ''
