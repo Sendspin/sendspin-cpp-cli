@@ -261,9 +261,8 @@ ProbeResult probe_capabilities(const char* name, snd_pcm_stream_t stream) {
 /// The 5.1 and 7.1 layouts a playback PCM takes as they are, each with the rates and depths it
 /// takes at that channel count; none when it cannot be opened.
 /// @param channel_map A --channel-map, which leaves only the count it names; empty for none.
-std::vector<MultichannelLayout> probe_multichannel(const char* name,
-                                                   std::span<const Speaker> channel_map) {
-    std::vector<MultichannelLayout> layouts;
+std::vector<PcmLayout> probe_multichannel(const char* name, std::span<const Speaker> channel_map) {
+    std::vector<PcmLayout> layouts;
 
     snd_pcm_t* pcm = nullptr;
     // NO_AUTO_CHANNELS, so a converting PCM answers for its device: `plughw:` takes any count
@@ -275,16 +274,30 @@ std::vector<MultichannelLayout> probe_multichannel(const char* name,
 
     snd_pcm_hw_params_t* hw = nullptr;
     snd_pcm_hw_params_alloca(&hw);
+    snd_pcm_hw_params_t* constrained = nullptr;
+    snd_pcm_hw_params_alloca(&constrained);
     for (const uint8_t count : multichannel_counts(PROBE_CHANNELS.back(), channel_map)) {
         if (snd_pcm_hw_params_any(pcm, hw) < 0 ||
             snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED) < 0 ||
             snd_pcm_hw_params_set_channels(pcm, hw, count) < 0) {
             continue;
         }
-        // With the count set: HDMI takes fewer rates and depths the more channels it carries.
-        MultichannelLayout layout{count, {}, {}};
-        probe_rates_and_depths(pcm, hw, layout.rates, layout.bit_depths);
-        layouts.push_back(std::move(layout));
+        PcmLayout layout(count);
+        for (size_t i = 0; i < PROBE_FORMATS.size(); ++i) {
+            // A rate supported at one sample format may be unavailable at another.
+            snd_pcm_hw_params_copy(constrained, hw);
+            if (snd_pcm_hw_params_set_format(pcm, constrained, PROBE_FORMATS[i]) < 0) {
+                continue;
+            }
+            for (const uint32_t rate : PROBE_RATES) {
+                if (snd_pcm_hw_params_test_rate(pcm, constrained, rate, 0) == 0) {
+                    layout.formats.push_back({rate, PROBE_BIT_DEPTHS[i]});
+                }
+            }
+        }
+        if (!layout.formats.empty()) {
+            layouts.push_back(std::move(layout));
+        }
     }
 
     snd_pcm_close(pcm);

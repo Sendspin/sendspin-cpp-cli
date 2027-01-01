@@ -201,7 +201,7 @@ FormatKey key_of(const AudioSupportedFormatObject& format) {
 }
 
 /// A layout of `channels` at the rates and depths `caps` has for stereo.
-MultichannelLayout layout_of(const SinkCapabilities& caps, uint8_t channels) {
+PcmLayout layout_of(const SinkCapabilities& caps, uint8_t channels) {
     return {channels, caps.rates, caps.bit_depths};
 }
 
@@ -254,6 +254,18 @@ TEST(SupportedFormats, ALayoutIsOfferedAtItsOwnRatesAndDepths) {
                         {static_cast<int>(SendspinCodecFormat::FLAC), 6, 48000, 16},
                         {static_cast<int>(SendspinCodecFormat::PCM), 6, 48000, 16},
                     }));
+}
+
+TEST(SupportedFormats, MultichannelDoesNotCrossRatesWithUnsupportedDepths) {
+    SinkCapabilities caps;
+    PcmLayout& layout = caps.multichannel.emplace_back(6);
+    layout.formats = {{96000, 16}, {48000, 24}};
+
+    auto formats = supported_formats(caps);
+    EXPECT_EQ(format_list_spec(formats),
+              "flac:48000:24:6,flac:96000:16:6,pcm:48000:24:6,pcm:96000:16:6");
+    const auto missing = pin_preferred_formats(formats, {{SendspinCodecFormat::PCM, 6, 96000, 24}});
+    EXPECT_EQ(format_list_spec(missing), "pcm:96000:24:6");
 }
 
 TEST(SupportedFormats, OnlyTheCountsTheSinkPlacesAreOffered) {

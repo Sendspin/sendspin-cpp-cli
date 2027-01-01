@@ -39,11 +39,20 @@ inline constexpr std::array<uint8_t, 4> PROBE_BIT_DEPTHS{8, 16, 24, 32};
 /// Channel counts a device is probed for: mono through 7.1.
 inline constexpr std::array<uint8_t, 5> PROBE_CHANNELS{1, 2, 4, 6, 8};
 
-/// A 5.1 or 7.1 layout a sink plays with each channel on its own speaker.
-struct MultichannelLayout {
-    uint8_t channels{0};              ///< 6 or 8
-    std::vector<uint32_t> rates;      ///< ascending: what the device takes at this channel count
-    std::vector<uint8_t> bit_depths;  ///< ascending: what the device takes at this channel count
+/// Rate and depth combinations a sink can play at one channel count.
+struct PcmLayout {
+    struct Format {
+        uint32_t rate;
+        uint8_t depth;
+    };
+
+    explicit PcmLayout(uint8_t count) : channels(count) {}
+    /// For sinks that accept every combination of these rates and depths.
+    PcmLayout(uint8_t count, const std::vector<uint32_t>& rates,
+              const std::vector<uint8_t>& bit_depths);
+
+    uint8_t channels;
+    std::vector<Format> formats;
 };
 
 /// What a sink's device will take; the three axes are independent, not combinations.
@@ -53,7 +62,7 @@ struct SinkCapabilities {
     std::vector<uint8_t> channels;    ///< ascending, a subset of PROBE_CHANNELS
     /// The 5.1 and 7.1 layouts the sink plays, 5.1 first. A sink that states them here leaves
     /// those counts out of `channels`, unless its device always takes stereo.
-    std::vector<MultichannelLayout> multichannel{};
+    std::vector<PcmLayout> multichannel{};
 
     /// All three ladders in full: for device-less sinks and devices that cannot be probed.
     static SinkCapabilities permissive();

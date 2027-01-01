@@ -58,6 +58,7 @@ StatusSnapshot full_snapshot() {
     snapshot.input = "hw:1,0";
     snapshot.input_format = {48000, 1, 16};
     snapshot.input_streaming = true;
+    snapshot.input_signal = "present";
     return snapshot;
 }
 
@@ -112,6 +113,7 @@ TEST(StatusKv, ARoundTripKeepsEveryField) {
     EXPECT_EQ(view.output, "portaudio");
     EXPECT_EQ(view.input, "hw:1,0");
     EXPECT_TRUE(view.input_streaming);
+    EXPECT_EQ(view.input_signal, "present");
 }
 
 TEST(StatusKv, UnknownValuesAreEmptyAndParseAsUnknown) {
@@ -159,6 +161,16 @@ TEST(StatusKv, AnUnreadableOptionalNumberIsUnknownNotZero) {
     EXPECT_FALSE(view.duration_ms.has_value());
     ASSERT_TRUE(parse_status_kv("version=1\nduration_ms=0\n", view));
     EXPECT_EQ(view.duration_ms, std::optional<uint32_t>(0));
+}
+
+TEST(StatusKvWithoutPosition, DropsOnlyThePositionLine) {
+    EXPECT_EQ(status_kv_without_position("version=1\nposition_ms=1234\nduration_ms=5000\n"),
+              "version=1\nduration_ms=5000\n");
+}
+
+TEST(StatusKvWithoutPosition, KeepsAValueThatOnlyContainsTheKey) {
+    EXPECT_EQ(status_kv_without_position("version=1\ntitle=position_ms=1\n"),
+              "version=1\ntitle=position_ms=1\n");
 }
 
 }  // namespace sendspin_cli

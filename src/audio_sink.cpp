@@ -144,6 +144,16 @@ std::string join_or(const std::vector<T>& values, const char* empty) {
 
 }  // namespace
 
+PcmLayout::PcmLayout(uint8_t count, const std::vector<uint32_t>& rates,
+                     const std::vector<uint8_t>& bit_depths)
+    : channels(count) {
+    for (const uint32_t rate : rates) {
+        for (const uint8_t depth : bit_depths) {
+            this->formats.push_back({rate, depth});
+        }
+    }
+}
+
 SinkCapabilities SinkCapabilities::permissive() {
     return {{PROBE_RATES.begin(), PROBE_RATES.end()},
             {PROBE_BIT_DEPTHS.begin(), PROBE_BIT_DEPTHS.end()},

@@ -148,6 +148,22 @@ std::string format_status_kv(const StatusSnapshot& snapshot) {
     append_kv(out, "output", snapshot.output);
     append_kv(out, "input", snapshot.input);
     append_kv(out, "input_streaming", flag(snapshot.input_streaming));
+    append_kv(out, "input_signal", snapshot.input_signal);
+    return out;
+}
+
+std::string status_kv_without_position(const std::string& payload) {
+    static const std::string KEY = "position_ms=";
+    std::string out;
+    size_t start = 0;
+    while (start < payload.size()) {
+        size_t end = payload.find('\n', start);
+        end = end == std::string::npos ? payload.size() : end + 1;
+        if (payload.compare(start, KEY.size(), KEY) != 0) {
+            out.append(payload, start, end - start);
+        }
+        start = end;
+    }
     return out;
 }
 
@@ -213,6 +229,7 @@ bool parse_status_kv(const std::string& payload, PlayerView& out) {
         {"output", text(&PlayerView::output)},
         {"input", text(&PlayerView::input)},
         {"input_streaming", boolean(&PlayerView::input_streaming)},
+        {"input_signal", text(&PlayerView::input_signal)},
     };
 
     PlayerView view;

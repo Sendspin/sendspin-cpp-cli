@@ -65,21 +65,9 @@ std::size_t preference_rank(const std::array<T, N>& ladder, const T& value) {
                                     ladder.begin());
 }
 
-/// `values` stably sorted into `ladder`'s order; values the ladder does not name go last.
-template <typename T, std::size_t N>
-std::vector<T> in_preference_order(std::vector<T> values, const std::array<T, N>& ladder) {
-    std::stable_sort(values.begin(), values.end(), [&ladder](const T& left, const T& right) {
-        return preference_rank(ladder, left) < preference_rank(ladder, right);
-    });
-    return values;
-}
-
-bool contains(const std::vector<uint32_t>& values, uint32_t value) {
-    return std::find(values.begin(), values.end(), value) != values.end();
-}
-
-bool contains(const std::vector<uint8_t>& values, uint8_t value) {
-    return std::find(values.begin(), values.end(), value) != values.end();
+auto format_rank(const PcmLayout::Format& format) {
+    return std::pair{preference_rank(RATE_PREFERENCE, format.rate),
+                     preference_rank(DEPTH_PREFERENCE, format.depth)};
 }
 
 /// Adds `value` to `values` if it is not already there, keeping insertion order.
@@ -299,35 +287,27 @@ std::string format_list_spec(const std::vector<AudioSupportedFormatObject>& form
 std::vector<AudioSupportedFormatObject> supported_formats(const SinkCapabilities& caps) {
     std::vector<AudioSupportedFormatObject> formats;
 
-    const auto add_formats = [&formats](uint8_t count, const std::vector<uint32_t>& device_rates,
-                                        const std::vector<uint8_t>& device_depths) {
-        const std::vector<uint32_t> rates = in_preference_order(device_rates, RATE_PREFERENCE);
-        const std::vector<uint8_t> depths = in_preference_order(device_depths, DEPTH_PREFERENCE);
-        const bool opus_reachable = count <= OPUS_MAX_CHANNELS && contains(rates, OPUS_RATE) &&
-                                    contains(depths, OPUS_BIT_DEPTH);
-
+    const auto add_formats = [&formats](PcmLayout layout) {
+        std::ranges::stable_sort(layout.formats, {}, format_rank);
         for (const SendspinCodecFormat codec : CODEC_PREFERENCE) {
-            if (codec == SendspinCodecFormat::OPUS) {
-                if (opus_reachable) {
-                    formats.push_back({codec, count, OPUS_RATE, OPUS_BIT_DEPTH});
+            for (const auto& [rate, depth] : layout.formats) {
+                if (codec == SendspinCodecFormat::OPUS &&
+                    (layout.channels > OPUS_MAX_CHANNELS || rate != OPUS_RATE ||
+                     depth != OPUS_BIT_DEPTH)) {
+                    continue;
                 }
-                continue;
-            }
-            for (const uint32_t rate : rates) {
-                for (const uint8_t depth : depths) {
-                    formats.push_back({codec, count, rate, depth});
-                }
+                formats.push_back({codec, layout.channels, rate, depth});
             }
         }
     };
 
     // 0 for a device that takes 5.1 or 7.1 only, where the sink lists those as layouts.
     if (const uint8_t channels = advertised_channels(caps.channels); channels != 0) {
-        add_formats(channels, caps.rates, caps.bit_depths);
+        add_formats({channels, caps.rates, caps.bit_depths});
     }
     // After every stereo entry, so a server that takes the first format it can encode stays there.
-    for (const MultichannelLayout& layout : caps.multichannel) {
-        add_formats(layout.channels, layout.rates, layout.bit_depths);
+    for (const PcmLayout& layout : caps.multichannel) {
+        add_formats(layout);
     }
 
     return formats;
