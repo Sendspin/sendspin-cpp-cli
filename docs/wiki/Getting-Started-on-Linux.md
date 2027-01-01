@@ -30,7 +30,7 @@ root without printing the exact commands first and waiting for you to say yes:
 ```
 ==> These are the commands that need root
 
-  sudo tar -xzf /tmp/tmp.XXXX/sendspin-cli-1.0.1-linux-arm64.tar.gz --strip-components=1 -C / sendspin-cli-1.0.1-linux-arm64/usr
+  sudo tar -xzf /tmp/tmp.XXXX/sendspin-cli-1.0.1-linux-arm64.tar.gz --no-same-owner --no-overwrite-dir --strip-components=1 -C / sendspin-cli-1.0.1-linux-arm64/usr
   sudo systemd-sysusers
   sudo systemctl daemon-reload
   sudo systemctl enable sendspin-cli
@@ -136,7 +136,8 @@ If you would rather do it by hand, or the script refuses this host:
 
 ```bash
 # 1. Install — see the Installation page for the checksum step
-sudo tar -xzf sendspin-cli-1.0.1-linux-arm64.tar.gz --strip-components=1 -C / \
+sudo tar -xzf sendspin-cli-1.0.1-linux-arm64.tar.gz --no-same-owner --no-overwrite-dir \
+  --strip-components=1 -C / \
   sendspin-cli-1.0.1-linux-arm64/usr
 
 # 2. Find a device

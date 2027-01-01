@@ -221,7 +221,7 @@ jobs:
           Every path under usr/ here is where the file installs to, so it goes in with one
           command from the directory holding the tarball:
 
-            sudo tar -xzf $name.tar.gz --strip-components=1 -C / $name/usr
+            sudo tar -xzf $name.tar.gz --no-same-owner --no-overwrite-dir --strip-components=1 -C / $name/usr
 
           Naming $name/usr is what leaves this file behind rather than unpacking it at /.
 
@@ -278,7 +278,7 @@ jobs:
           So it loads on both -- which the linux-armv7 archive does not.
           EMULATED
 
-          tar -czf "$name.tar.gz" -C stage "$name"
+          tar --owner=0 --group=0 --numeric-owner -czf "$name.tar.gz" -C stage "$name"
           echo "name=$name" >>"$GITHUB_OUTPUT"
           echo "version=$version" >>"$GITHUB_OUTPUT"
 

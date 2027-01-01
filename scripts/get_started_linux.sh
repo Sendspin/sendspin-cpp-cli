@@ -636,7 +636,9 @@ main() {
 
     # An unprivileged copy, so missing libraries are known before anything is installed.
     mkdir "$WORK_DIR/staged"
-    tar -xzf "$TARBALL" --strip-components=1 -C "$WORK_DIR/staged" "$PAYLOAD_ROOT/usr"
+    # Older archives carry the build runner's UID and include shared directories like /usr.
+    local -ar extract_flags=(--no-same-owner --no-overwrite-dir --strip-components=1)
+    tar -xzf "$TARBALL" "${extract_flags[@]}" -C "$WORK_DIR/staged" "$PAYLOAD_ROOT/usr"
     readonly STAGED_BINARY="$WORK_DIR/staged$BINARY"
     find_missing_packages
     readonly PKG_INSTALL
@@ -788,7 +790,7 @@ main() {
     if [ "${#PKG_INSTALL[@]}" -gt 0 ]; then
         say "  ${SUDO_P}${PKG_INSTALL[*]}"
     fi
-    say "  ${SUDO_P}tar -xzf $TARBALL --strip-components=1 -C / $PAYLOAD_ROOT/usr"
+    say "  ${SUDO_P}tar -xzf $TARBALL ${extract_flags[*]} -C / $PAYLOAD_ROOT/usr"
     if [ "$HAVE_SYSTEMD" != 'yes' ]; then
         if [ "$CONFIG_EXISTS" != 'yes' ]; then
             say "  ${SUDO_P}cp $CONFIG_EXAMPLE $SYSTEM_CONFIG"
@@ -892,7 +894,7 @@ main() {
 
     step 'Installing'
     # Idempotent, so re-running upgrades.
-    as_root tar -xzf "$TARBALL" --strip-components=1 -C / "$PAYLOAD_ROOT/usr"
+    as_root tar -xzf "$TARBALL" "${extract_flags[@]}" -C / "$PAYLOAD_ROOT/usr"
 
     # A missing unit means a macOS archive; say so before the loader does.
     [ -f "$UNIT_FILE" ] ||

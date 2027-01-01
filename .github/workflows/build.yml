@@ -513,6 +513,10 @@ jobs:
           mkdir -p "stage/$name"
           DESTDIR="$PWD/stage/$name" cmake --install build --component sendspin-cli
 
+          install_flags=''
+          if [ "$RUNNER_OS" = 'Linux' ]; then
+            install_flags='--no-same-owner --no-overwrite-dir '
+          fi
           cat >"stage/$name/BUILD-INFO.txt" <<INFO
           sendspin-cli $version for $LEG
           Built from commit $GITHUB_SHA on $RUNNER_OS/$RUNNER_ARCH
@@ -524,7 +528,7 @@ jobs:
           Every path under usr/ here is where the file installs to, so it goes in with one
           command from the directory holding the tarball:
 
-            sudo tar -xzf $name.tar.gz --strip-components=1 -C / $name/usr
+            sudo tar -xzf $name.tar.gz ${install_flags}--strip-components=1 -C / $name/usr
 
           Naming $name/usr is what leaves this file behind rather than unpacking it at /.
 
@@ -597,7 +601,11 @@ jobs:
           CROSS
           fi
 
-          tar -czf "$name.tar.gz" -C stage "$name"
+          if [ "$RUNNER_OS" = 'Linux' ]; then
+            tar --owner=0 --group=0 --numeric-owner -czf "$name.tar.gz" -C stage "$name"
+          else
+            tar -czf "$name.tar.gz" -C stage "$name"
+          fi
           echo "name=$name" >>"$GITHUB_OUTPUT"
           # Passed on so the installer step does not read the version again.
           echo "version=$version" >>"$GITHUB_OUTPUT"
@@ -709,6 +717,8 @@ jobs:
             # Proves the image reproduces #98, so the install below cannot pass vacuously.
             mkdir /tmp/staged
             tar -xzf "$TARBALL" -C /tmp/staged
+            [ -z "$(find "/tmp/staged/$NAME" \( ! -uid 0 -o ! -gid 0 \) -print -quit)" ] ||
+              fail "the release archive contains non-root ownership"
             before="$(ldd "/tmp/staged/$NAME/usr/local/bin/sendspin-cli" 2>&1 || true)"
             printf "%s\n" "$before"
             grep -q "libdns_sd\.so\.1 => not found" <<<"$before" ||
@@ -717,8 +727,15 @@ jobs:
             # A real host has package lists; a fresh container has none.
             apt-get update -qq
 
-            SENDSPIN_CLI_TARBALL="$TARBALL" /src/scripts/get_started_linux.sh --yes </dev/null 2>&1 |
+            # Older releases were archived as the runner and included shared directories.
+            tar --owner=1001 --group=1001 --numeric-owner -czf /tmp/legacy.tar.gz -C /tmp/staged "$NAME"
+            install -d -m 0750 /usr/local/share/doc
+            SENDSPIN_CLI_TARBALL=/tmp/legacy.tar.gz /src/scripts/get_started_linux.sh --yes </dev/null 2>&1 |
               tee /tmp/install.log
+            [ "$(stat -c %u:%g:%a /usr/local/share/doc)" = 0:0:750 ] ||
+              fail "the installer changed an existing directory"
+            [ "$(stat -c %u:%g /usr/local/bin/sendspin-cli)" = 0:0 ] ||
+              fail "the installer restored the runner ownership"
             grep -q "^==> Installing the missing libraries$" /tmp/install.log ||
               fail "the script never ran its missing-libraries step"
 

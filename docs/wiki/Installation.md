@@ -150,7 +150,8 @@ curl -fLO "$BASE/SHA256SUMS"
 sha256sum --ignore-missing -c SHA256SUMS
 
 # 3. Install
-sudo tar -xzf "sendspin-cli-$VERSION-$LEG.tar.gz" --strip-components=1 -C / \
+sudo tar -xzf "sendspin-cli-$VERSION-$LEG.tar.gz" --no-same-owner --no-overwrite-dir \
+  --strip-components=1 -C / \
   "sendspin-cli-$VERSION-$LEG/usr"
 sudo systemd-sysusers
 sudo systemctl daemon-reload
