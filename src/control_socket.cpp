@@ -92,7 +92,19 @@ bool pump_watcher(Watcher& watcher) {
             continue;
         }
         if (read_bytes == 0) {
-            return false;
+            // A peer can finish its request with SHUT_WR and still read every update.
+#ifdef MSG_NOSIGNAL
+            const auto probe = ::send(watcher.fd, "", 0, MSG_NOSIGNAL);
+#else
+            const auto probe = send_bytes(watcher.fd, "", 0);
+#endif
+            if (probe < 0) {
+                const int reason = socket_error();
+                if (!socket_would_block(reason) && !socket_interrupted(reason)) {
+                    return false;
+                }
+            }
+            break;
         }
         const int reason = socket_error();
         if (socket_interrupted(reason)) {
@@ -382,7 +394,7 @@ void ControlSocket::poll(int64_t now_ms, ControlHandler& handler) {
             ControlStatus status = ControlStatus::Failed;
             std::string reason;
             const std::string first_line = reply.substr(0, reply.find('\n'));
-            if (!closed && is_watch_request(connection.assembler.line()) &&
+            if (is_watch_request(connection.assembler.line()) &&
                 decode_control_reply(first_line, status, reason) && status == ControlStatus::Ok) {
                 Watcher watcher;
                 watcher.fd = connection.fd;

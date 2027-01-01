@@ -287,6 +287,49 @@ TEST(ControlWatch, SendsABlockOnConnectAndAgainOnEveryChange) {
     ::close(fd);
 }
 
+TEST(ControlWatch, AHalfClosedRequestStillReceivesTheFirstBlockAndChanges) {
+    for (const char* request : {"watch\n", "watch"}) {
+        const ScratchDir dir;
+        ASSERT_TRUE(dir.created());
+        WatchHandler handler;
+        ControlSocket socket;
+        std::string error;
+        ASSERT_EQ(socket.open(dir.socket_path(), error), ControlSocketStatus::Ok) << error;
+
+        const int fd = connect_and_send(dir.socket_path(), request);
+        ASSERT_GE(fd, 0);
+        ASSERT_EQ(::shutdown(fd, SHUT_WR), 0);
+        socket.poll(0, handler);
+        EXPECT_EQ(read_until(fd, "\n\n", std::chrono::seconds(1)),
+                  "ok\nversion=1\nposition_ms=0\ngroup_volume=40\n\n");
+
+        handler.set("version=1\nposition_ms=0\ngroup_volume=25\n");
+        socket.poll(WATCH_INTERVAL_MS, handler);
+        EXPECT_EQ(read_until(fd, "\n\n", std::chrono::seconds(1)),
+                  "version=1\nposition_ms=0\ngroup_volume=25\n\n");
+        ::close(fd);
+    }
+}
+
+TEST(ControlWatch, DisconnectedWatchersReleaseTheirSlotsWithoutAStatusChange) {
+    const ScratchDir dir;
+    ASSERT_TRUE(dir.created());
+    WatchHandler handler;
+    ControlSocket socket;
+    std::string error;
+    ASSERT_EQ(socket.open(dir.socket_path(), error), ControlSocketStatus::Ok) << error;
+
+    for (size_t i = 0; i <= MAX_CONTROL_CONNECTIONS; ++i) {
+        const int fd = connect_and_send(dir.socket_path(), "watch\n");
+        ASSERT_GE(fd, 0);
+        socket.poll(0, handler);
+        EXPECT_EQ(read_until(fd, "\n\n", std::chrono::seconds(1)),
+                  "ok\nversion=1\nposition_ms=0\ngroup_volume=40\n\n");
+        ::close(fd);
+        socket.poll(0, handler);
+    }
+}
+
 TEST(ControlWatch, APositionThatMovesOnItsOwnSendsNothing) {
     const ScratchDir dir;
     ASSERT_TRUE(dir.created());
