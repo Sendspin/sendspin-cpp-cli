@@ -33,9 +33,9 @@ root without printing the exact commands first and waiting for you to say yes:
   sudo tar -xzf /tmp/tmp.XXXX/sendspin-cli-1.0.1-linux-arm64.tar.gz --no-same-owner --no-overwrite-dir --strip-components=1 -C / sendspin-cli-1.0.1-linux-arm64/usr
   sudo systemd-sysusers
   sudo systemctl daemon-reload
-  sudo systemctl enable sendspin-cli
   sudo /usr/local/bin/sendspin-cli -l
   sudo install -m 0644 /tmp/tmp.XXXX/sendspin-cli.conf /etc/sendspin-cli.conf
+  sudo systemctl enable sendspin-cli
   sudo systemctl restart sendspin-cli
 
 Run them? [y/N]
@@ -86,12 +86,11 @@ With no terminal to ask on and no `--yes`, it refuses and installs nothing.
 6. **Runs `systemd-sysusers`**, which creates the unprivileged `sendspin-cli` account the
    unit runs as out of the declaration the payload just installed — see
    [Running as a Service](Running-as-a-Service#it-runs-as-its-own-account).
-7. **Enables the unit.**
-8. **Asks for a name and an output device**, after listing what this host can play
+7. **Asks for a name and an output device**, after listing what this host can play
    through, and writes `name` and `output` into `/etc/sendspin-cli.conf` — seeded from the
    annotated example if you have no config yet. A key your config already sets is never
    asked for and never replaced.
-9. **Starts the service**, waits two seconds, and either confirms it is running or shows
+8. **Enables and starts the service** once an output is set, waits two seconds, and either confirms it is running or shows
    the journal's account of why it is not.
 
 Re-running it is how you upgrade: it overwrites the same paths and restarts the service.
@@ -116,11 +115,14 @@ Both listen on the same port, so choosing one stops and disables the other. See
 
 ### When it does not start the player
 
-One case: `--yes` with no `--output`, on a host whose config names none. There is nobody to
-ask, and a system unit started without a card fails and is retried every five seconds —
-`Restart=on-failure`, and no session for ALSA's `default` to follow. So the unit is enabled,
-the device list is printed, and the two commands that finish the job are the last thing it
-says. Answering the output question with nothing ends the same way.
+With `--yes` and no configured or supplied output, or if you leave the system service's
+output prompt blank, the installer lists devices without enabling, starting or switching
+services. This keeps a fresh install from opening the default sound card on reboot.
+Choose an output and re-run the installer with `--output <device>`. On a desktop, run it
+as your login user with `--user-service --output pipewire` to use your session's sound server.
+
+An already enabled service stays enabled. To stop an unconfigured system service left by
+an older installer and prevent it starting at boot, run `sudo systemctl disable --now sendspin-cli`.
 
 ### Removing it
 
