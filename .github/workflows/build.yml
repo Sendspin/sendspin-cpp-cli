@@ -679,7 +679,8 @@ jobs:
           VERSION: ${{ steps.package.outputs.version }}
           LEG: ${{ matrix.name }}
         run: |
-          sudo apt-get install --no-install-recommends -y rpm zstd
+          # needrestart suspended: a library upgrade here restarts avahi-daemon, which then stays stuck registering its host name.
+          sudo NEEDRESTART_SUSPEND=1 apt-get install --no-install-recommends -y rpm zstd
           scripts/assert_linux_packages.sh "$LEG" "$VERSION" packages
 
       # Native containers only: the cross legs' packages are asserted above but not installed.
