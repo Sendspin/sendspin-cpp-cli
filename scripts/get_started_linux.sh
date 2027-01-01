@@ -727,7 +727,11 @@ main() {
     CONFIG_HAS_OUTPUT='no'
     if [ "$HAVE_SYSTEMD" = 'yes' ]; then
         if config_sets output; then
-            as_owner grep -Eq '^[[:space:]]*output[[:space:]]*=[[:space:]]*[^[:space:]]' "$CONFIG" ||
+            # Like the CLI, use only the last assignment.
+            as_owner awk '
+                /^[[:space:]]*output[[:space:]]*=/ { valid = /=[[:space:]]*[^[:space:]]/ }
+                END { exit !valid }
+            ' "$CONFIG" ||
                 fail "empty output in $CONFIG; set a device or comment out the line"
             CONFIG_HAS_OUTPUT='yes'
             [ -z "$want_output" ] || say "  note: $CONFIG already sets an output, so --output is ignored"
@@ -1114,9 +1118,16 @@ main() {
         say ''
         say "       ${OWNER_P}nano $CONFIG        # output = hw:1,0"
         say ''
-        say '  2. Re-run the installer to switch service modes, or enable and start it directly:'
-        say ''
-        say "       $CTL_P enable --now $UNIT"
+        if { [ "$MODE" = 'system' ] && [ "$USER_UNIT_ON" = 'yes' ]; } ||
+            { [ "$MODE" = 'user' ] && [ "$SYSTEM_UNIT_ON" = 'yes' ]; }; then
+            say '  2. Re-run the installer to stop the other service before switching:'
+            say ''
+            say "       curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/get_started_linux.sh | bash -s -- --$MODE-service"
+        else
+            say '  2. Enable and start the service:'
+            say ''
+            say "       $CTL_P enable --now $UNIT"
+        fi
         say ''
         say '  3. Then pair it, as below.'
         say ''

@@ -118,7 +118,9 @@ Both listen on the same port, so choosing one stops and disables the other. See
 With `--yes` and no configured or supplied output, or if you leave the system service's
 output prompt blank, the installer lists devices without enabling, starting or switching
 services. This keeps a fresh install from opening the default sound card on reboot.
-Choose an output and re-run the installer with `--output <device>`. On a desktop, run it
+Choose an output and re-run the installer with `--output <device>`. When switching modes,
+include `--system-service` or `--user-service` so it stops the previous service first.
+On a desktop, run it
 as your login user with `--user-service --output pipewire` to use your session's sound server.
 
 An already enabled service stays enabled. To stop an unconfigured system service left by

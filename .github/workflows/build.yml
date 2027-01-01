@@ -786,6 +786,27 @@ jobs:
             install_with
             grep -qx "restart sendspin-cli" /tmp/systemctl.log || fail "upgrade ignored configured output"
 
+            # Simulate an enabled user service while installing the system service.
+            printf "%s\n" "#!/bin/sh" "shift 2; exec \"\$@\"" >/usr/bin/sudo
+            chmod +x /usr/bin/sudo
+            export SUDO_USER=nobody
+            rm -f "$conf"
+            install_with --system-service
+            grep -q -- "bash -s -- --system-service" /tmp/install.log || fail "missing switch instructions"
+            ! grep -q "enable --now" /tmp/install.log || fail "suggested competing services"
+
+            printf "output = null\n output =  \n#output = default\n" >"$conf"
+            ! install_with --system-service || fail "accepted a blank final output"
+            grep -q "empty output" /tmp/install.log || fail "missing blank output diagnostic"
+            ! grep -Eq "(^| )(disable|enable|restart) " /tmp/systemctl.log ||
+              fail "changed services with a blank final output"
+
+            printf "output =\noutput = null\n#output =\n" >"$conf"
+            install_with --system-service
+            grep -qx -- "--user disable --now sendspin-cli" /tmp/systemctl.log ||
+              fail "did not stop the competing user service"
+            grep -qx "restart sendspin-cli" /tmp/systemctl.log || fail "ignored final valid output"
+
             ! /src/scripts/get_started_linux.sh --allow-unpaired --no-allow-unpaired </dev/null \
               >/tmp/install.log 2>&1 || fail "contradicting unpaired flags were accepted"
             grep -q "contradict each other" /tmp/install.log ||
