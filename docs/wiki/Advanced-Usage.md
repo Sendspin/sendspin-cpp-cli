@@ -75,9 +75,8 @@ sendspin-cli -n den --input coreaudio
 sendspin-cli -n den --input "coreaudio:MacBook Pro Microphone"
 ```
 
-Nothing is captured until the server starts the source, and the device is released again
-when the server stops it. Without `--input` the player does not offer the source role at
-all.
+By default, capture starts and stops with the server's requests. Without `--input` the
+player does not offer the source role at all.
 
 ### Start and stop on a signal
 
@@ -88,15 +87,16 @@ playing a turntable when the needle drops and stop again once the record ends:
 sendspin-cli -n den --input hw:1,0 --signal-threshold -50
 ```
 
-The signal counts as present after half a second above the level, and absent after five
-seconds below it. What the server does with that is its own setting; in Music Assistant it
-is the device's line-in autostart target. `-90` to `-1`: a less negative level needs a
-louder signal, which is what a noisy preamp wants. `sendspin-cli status` shows the state
-on the `input:` line. Without it the input is reported as having no signal, so a server
-only plays it when asked to.
+The signal counts as present after half a second above the threshold, and absent after
+five seconds at or below it or five seconds without samples. The server decides whether
+to start or stop playback. In Music Assistant, set the device's line-in autostart target.
 
-The device stays open the whole time instead of only while the server streams it, since
-the level can only be read from audio the card delivers.
+Choose `-90` to `-1` dBFS. A less negative value needs a louder signal, which helps with
+a noisy preamp. `sendspin-cli status` shows the state on the `input:` line. Without
+`--signal-threshold`, the source reports `absent` to the server.
+
+With `--signal-threshold`, the device stays open to measure the level. Audio is sent only
+when the server requests a stream.
 
 `sendspin-cli -l` lists capture devices in their own section, under the outputs: ALSA
 PCMs with the rates, formats and channel counts each takes, then the PulseAudio sources

@@ -137,7 +137,9 @@ void SourceCapture::enable_signal_detection(double threshold_dbfs) {
         return;
     }
     // Before the thread starts: from then on the detector is the capture thread's.
-    this->detector_.emplace(threshold_dbfs);
+    const uint64_t rate = this->format_.sample_rate;
+    this->detector_.emplace(threshold_dbfs, (rate * SIGNAL_ATTACK_MS + 999) / 1000,
+                            (rate * SIGNAL_RELEASE_MS + 999) / 1000);
     this->sensing_ = true;
     log_line(LogLevel::INFO, LOG_TAG, "Sensing a signal on '%s' above %.0f dBFS",
              this->source_.name().c_str(), threshold_dbfs);
@@ -226,6 +228,7 @@ void SourceCapture::run_() {
     const uint64_t window_limit = static_cast<uint64_t>(this->format_.sample_rate) * 3U / 2U;
     uint64_t window_frames = 0;
     auto window_start = std::chrono::steady_clock::now();
+    auto last_audio = window_start;
 
     bool open = false;
     int64_t retry_ms = SINK_RESCAN_DELAY_MS;
@@ -265,16 +268,22 @@ void SourceCapture::run_() {
             }
             continue;
         }
+        if (this->detector_) {
+            const auto now = std::chrono::steady_clock::now();
+            // A paused input can time out indefinitely without reporting device loss.
+            if (now - last_audio >= std::chrono::milliseconds(SIGNAL_RELEASE_MS)) {
+                this->publish_(this->detector_->reset());
+            }
+            if (bytes > 0) {
+                last_audio = now;
+                const auto length = static_cast<size_t>(bytes);
+                this->publish_(this->detector_->feed(
+                    pcm_level_dbfs(buffer.data(), length, this->format_.bit_depth),
+                    length / bytes_per_frame));
+            }
+        }
         if (bytes == 0) {
             continue;
-        }
-        if (this->detector_) {
-            const auto frames_read = static_cast<uint64_t>(bytes) / bytes_per_frame;
-            const auto read_ms =
-                static_cast<uint32_t>(frames_read * 1000U / this->format_.sample_rate);
-            this->publish_(this->detector_->feed(
-                pcm_level_dbfs(buffer.data(), static_cast<size_t>(bytes), this->format_.bit_depth),
-                read_ms));
         }
         if (this->forwarding_) {
             // A refused write is the role's drop policy at work, not ours to retry.

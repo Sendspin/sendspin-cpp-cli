@@ -204,6 +204,7 @@ The rules:
 | `output` | the output device's name |
 | `input` | the `--input` device, empty without one |
 | `input_streaming` | `1` while the server has the input stream open |
+| `input_signal` | `present`, `absent`, or `unknown` while waiting for a reading; empty without `--signal-threshold` |
 
 ### Following changes with `watch`
 

@@ -42,13 +42,10 @@ double pcm_level_dbfs(const uint8_t* data, size_t length, uint8_t bit_depth);
 /// Turns a stream of levels into present/absent with attack and release hysteresis.
 class SignalDetector {
 public:
-    explicit SignalDetector(double threshold_dbfs, uint32_t attack_ms = SIGNAL_ATTACK_MS,
-                            uint32_t release_ms = SIGNAL_RELEASE_MS);
+    SignalDetector(double threshold_dbfs, uint64_t attack_frames, uint64_t release_frames);
 
-    /// Feeds the level of `duration_ms` of audio.
-    /// @return the new state when it changed: true for present. The first decision always counts,
-    /// and an absent one needs only the attack time, so a quiet input is reported promptly.
-    std::optional<bool> feed(double level_dbfs, uint32_t duration_ms);
+    /// Returns the first decision and subsequent changes, true for present.
+    std::optional<bool> feed(double level_dbfs, uint64_t frames);
 
     /// Forgets the state, as when the device was lost; reports absent if it was present.
     std::optional<bool> reset();
@@ -59,11 +56,11 @@ public:
 
 private:
     double threshold_dbfs_;
-    uint32_t attack_ms_;
-    uint32_t release_ms_;
+    uint64_t attack_frames_;
+    uint64_t release_frames_;
     std::optional<bool> present_;
-    uint32_t loud_ms_{0};
-    uint32_t quiet_ms_{0};
+    uint64_t loud_frames_{0};
+    uint64_t quiet_frames_{0};
 };
 
 }  // namespace sendspin_cli

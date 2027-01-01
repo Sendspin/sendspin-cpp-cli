@@ -66,23 +66,27 @@ double pcm_level_dbfs(const uint8_t* data, size_t length, uint8_t bit_depth) {
     return std::max(SILENCE_DBFS, 20.0 * std::log10(rms));
 }
 
-SignalDetector::SignalDetector(double threshold_dbfs, uint32_t attack_ms, uint32_t release_ms)
-    : threshold_dbfs_(threshold_dbfs), attack_ms_(attack_ms), release_ms_(release_ms) {}
+SignalDetector::SignalDetector(double threshold_dbfs, uint64_t attack_frames,
+                               uint64_t release_frames)
+    : threshold_dbfs_(threshold_dbfs),
+      attack_frames_(attack_frames),
+      release_frames_(release_frames) {}
 
-std::optional<bool> SignalDetector::feed(double level_dbfs, uint32_t duration_ms) {
+std::optional<bool> SignalDetector::feed(double level_dbfs, uint64_t frames) {
     if (level_dbfs > this->threshold_dbfs_) {
-        this->quiet_ms_ = 0;
-        this->loud_ms_ = std::min(this->loud_ms_ + duration_ms, this->attack_ms_);
-        if (this->present_ != true && this->loud_ms_ >= this->attack_ms_) {
+        this->quiet_frames_ = 0;
+        this->loud_frames_ = std::min(this->loud_frames_ + frames, this->attack_frames_);
+        if (this->present_ != true && this->loud_frames_ >= this->attack_frames_) {
             this->present_ = true;
             return true;
         }
         return std::nullopt;
     }
-    this->loud_ms_ = 0;
-    const uint32_t needed = this->present_.has_value() ? this->release_ms_ : this->attack_ms_;
-    this->quiet_ms_ = std::min(this->quiet_ms_ + duration_ms, needed);
-    if (this->present_ != false && this->quiet_ms_ >= needed) {
+    this->loud_frames_ = 0;
+    const uint64_t needed =
+        this->present_.has_value() ? this->release_frames_ : this->attack_frames_;
+    this->quiet_frames_ = std::min(this->quiet_frames_ + frames, needed);
+    if (this->present_ != false && this->quiet_frames_ >= needed) {
         this->present_ = false;
         return false;
     }
@@ -92,8 +96,8 @@ std::optional<bool> SignalDetector::feed(double level_dbfs, uint32_t duration_ms
 std::optional<bool> SignalDetector::reset() {
     const bool was_present = this->present_ == true;
     this->present_.reset();
-    this->loud_ms_ = 0;
-    this->quiet_ms_ = 0;
+    this->loud_frames_ = 0;
+    this->quiet_frames_ = 0;
     if (was_present) {
         this->present_ = false;
         return false;
