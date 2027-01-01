@@ -174,7 +174,7 @@ TEST(SupportedFormats, AMonoOnlyDeviceIsNotAdvertisedAsStereo) {
 }
 
 TEST(SupportedFormats, StereoWinsOverAWiderCount) {
-    // A 7.1 card still advertises stereo.
+    // A 7.1 card on a sink that places no 5.1 or 7.1 still advertises stereo.
     const SinkCapabilities caps{{48000}, {16}, {1, 2, 6, 8}};
 
     const std::vector<AudioSupportedFormatObject> formats = supported_formats(caps);
@@ -183,6 +183,145 @@ TEST(SupportedFormats, StereoWinsOverAWiderCount) {
     for (const AudioSupportedFormatObject& format : formats) {
         EXPECT_EQ(format.channels, 2);
     }
+}
+
+/// The channel count of each entry, with a run of the same count folded into one.
+std::vector<uint8_t> channel_runs(const std::vector<AudioSupportedFormatObject>& formats) {
+    std::vector<uint8_t> runs;
+    for (const AudioSupportedFormatObject& format : formats) {
+        if (runs.empty() || runs.back() != format.channels) {
+            runs.push_back(format.channels);
+        }
+    }
+    return runs;
+}
+
+FormatKey key_of(const AudioSupportedFormatObject& format) {
+    return {static_cast<int>(format.codec), format.channels, format.sample_rate, format.bit_depth};
+}
+
+/// A layout of `channels` at the rates and depths `caps` has for stereo.
+PcmLayout layout_of(const SinkCapabilities& caps, uint8_t channels) {
+    return {channels, caps.rates, caps.bit_depths};
+}
+
+TEST(SupportedFormats, MultichannelFollowsEveryStereoEntry) {
+    SinkCapabilities caps{{44100, 48000}, {16, 24}, {1, 2, 6, 8}};
+    const std::vector<AudioSupportedFormatObject> stereo = supported_formats(caps);
+    caps.multichannel = {layout_of(caps, 6), layout_of(caps, 8)};
+
+    const std::vector<AudioSupportedFormatObject> formats = supported_formats(caps);
+
+    EXPECT_EQ(channel_runs(formats), (std::vector<uint8_t>{2, 6, 8}));
+    ASSERT_GT(formats.size(), stereo.size());
+    for (size_t i = 0; i < stereo.size(); ++i) {
+        EXPECT_EQ(key_of(formats[i]), key_of(stereo[i])) << "entry " << i;
+    }
+}
+
+TEST(SupportedFormats, MultichannelKeepsTheCodecRateAndDepthRanking) {
+    SinkCapabilities caps{{44100, 48000, 96000}, {16, 24}, {2, 6}};
+    caps.multichannel = {layout_of(caps, 6)};
+
+    std::vector<FormatKey> stereo;
+    std::vector<FormatKey> wide;
+    for (const AudioSupportedFormatObject& format : supported_formats(caps)) {
+        if (format.codec == SendspinCodecFormat::OPUS) {
+            continue;
+        }
+        (format.channels == 2 ? stereo : wide)
+            .emplace_back(static_cast<int>(format.codec), 0, format.sample_rate, format.bit_depth);
+    }
+
+    // FLAC then PCM, each over 3 rates and 2 depths.
+    EXPECT_EQ(wide.size(), 12U);
+    EXPECT_EQ(wide, stereo);
+}
+
+TEST(SupportedFormats, ALayoutIsOfferedAtItsOwnRatesAndDepths) {
+    // An HDMI link that takes 192 kHz/24-bit in stereo and 48 kHz/16-bit once it carries 5.1.
+    SinkCapabilities caps{{48000, 192000}, {16, 24}, {2, 6}};
+    caps.multichannel = {{6, {48000}, {16}}};
+
+    std::vector<FormatKey> wide;
+    for (const AudioSupportedFormatObject& format : supported_formats(caps)) {
+        if (format.channels == 6) {
+            wide.push_back(key_of(format));
+        }
+    }
+
+    EXPECT_EQ(wide, (std::vector<FormatKey>{
+                        {static_cast<int>(SendspinCodecFormat::FLAC), 6, 48000, 16},
+                        {static_cast<int>(SendspinCodecFormat::PCM), 6, 48000, 16},
+                    }));
+}
+
+TEST(SupportedFormats, MultichannelDoesNotCrossRatesWithUnsupportedDepths) {
+    SinkCapabilities caps;
+    PcmLayout& layout = caps.multichannel.emplace_back(6);
+    layout.formats = {{96000, 16}, {48000, 24}};
+
+    auto formats = supported_formats(caps);
+    EXPECT_EQ(format_list_spec(formats),
+              "flac:48000:24:6,flac:96000:16:6,pcm:48000:24:6,pcm:96000:16:6");
+    const auto missing = pin_preferred_formats(formats, {{SendspinCodecFormat::PCM, 6, 96000, 24}});
+    EXPECT_EQ(format_list_spec(missing), "pcm:96000:24:6");
+}
+
+TEST(SupportedFormats, OnlyTheCountsTheSinkPlacesAreOffered) {
+    SinkCapabilities caps{{48000}, {16}, {1, 2, 6, 8}};
+    caps.multichannel = {layout_of(caps, 6)};
+
+    const std::vector<AudioSupportedFormatObject> formats = supported_formats(caps);
+
+    EXPECT_TRUE(has(formats, SendspinCodecFormat::FLAC, 6, 48000, 16));
+    EXPECT_TRUE(has(formats, SendspinCodecFormat::PCM, 6, 48000, 16));
+    EXPECT_EQ(channel_runs(formats), (std::vector<uint8_t>{2, 6}));
+}
+
+TEST(SupportedFormats, MultichannelIsNeverOpus) {
+    SinkCapabilities caps{{48000}, {16}, {1, 2, 6, 8}};
+    caps.multichannel = {layout_of(caps, 6), layout_of(caps, 8)};
+
+    for (const AudioSupportedFormatObject& format : supported_formats(caps)) {
+        if (format.codec == SendspinCodecFormat::OPUS) {
+            EXPECT_EQ(format.channels, 2);
+        }
+    }
+}
+
+TEST(SupportedFormats, ADeviceWithoutStereoOffersALayoutAtItsOwnRatesAndDepths) {
+    // A 5.1-only card as the ALSA sink reports it: no plain count, a layout narrower than the axes.
+    SinkCapabilities caps{{48000, 192000}, {16, 24}, {}};
+    caps.multichannel = {{6, {48000}, {16}}};
+
+    std::vector<FormatKey> offered;
+    for (const AudioSupportedFormatObject& format : supported_formats(caps)) {
+        offered.push_back(key_of(format));
+    }
+
+    EXPECT_EQ(offered, (std::vector<FormatKey>{
+                           {static_cast<int>(SendspinCodecFormat::FLAC), 6, 48000, 16},
+                           {static_cast<int>(SendspinCodecFormat::PCM), 6, 48000, 16},
+                       }));
+}
+
+TEST(SupportedFormats, ADeviceWithoutStereoOffersNoCountWithoutALayout) {
+    SinkCapabilities caps{{48000}, {16}, {}};
+    caps.multichannel = {layout_of(caps, 8)};
+
+    EXPECT_EQ(channel_runs(supported_formats(caps)), (std::vector<uint8_t>{8}));
+}
+
+TEST(SupportedFormats, ADeviceWithoutStereoOrLayoutsIsAdvertisedAtItsNarrowestCount) {
+    // A 5.1 device on a sink that places no 5.1 or 7.1 still plays, as six plain channels.
+    const SinkCapabilities caps{{48000}, {16, 24}, {6, 8}};
+
+    const std::vector<AudioSupportedFormatObject> formats = supported_formats(caps);
+
+    // FLAC and PCM at both depths.
+    EXPECT_EQ(formats.size(), 4U);
+    EXPECT_EQ(channel_runs(formats), (std::vector<uint8_t>{6}));
 }
 
 // Per codec, not one cross product
@@ -581,6 +720,20 @@ TEST(PinPreferredFormats, ReportsEveryMissingEntryAndLeavesTheListUntouched) {
     EXPECT_EQ(format_list_spec(missing), "flac:192000:24:2,pcm:96000:16:2");
     // Left untouched, so the caller's refusal describes the list that would have gone out.
     EXPECT_EQ(format_list_spec(formats), format_list_spec(before));
+}
+
+TEST(PinPreferredFormats, A51PinMustBeAmongTheLayoutsFormats) {
+    // A 5.1-only card whose layout is narrower than its axes.
+    SinkCapabilities caps{{48000, 192000}, {16, 24}, {}};
+    caps.multichannel = {{6, {48000}, {16}}};
+    std::vector<AudioSupportedFormatObject> formats = supported_formats(caps);
+
+    EXPECT_TRUE(pin_preferred_formats(formats, {{SendspinCodecFormat::PCM, 6, 48000, 16}}).empty());
+    EXPECT_EQ(format_list_spec(formats), "pcm:48000:16:6,flac:48000:16:6");
+
+    const std::vector<AudioSupportedFormatObject> missing =
+        pin_preferred_formats(formats, {{SendspinCodecFormat::FLAC, 6, 192000, 24}});
+    EXPECT_EQ(format_list_spec(missing), "flac:192000:24:6");
 }
 
 }  // namespace

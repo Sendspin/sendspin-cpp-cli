@@ -14,22 +14,27 @@
 
 #include "pipewire_sink.h"
 
+#include "channel_layout.h"
 #include "log.h"
 #include "pcm_volume.h"
 
 #include <sendspin/client.h>
 
+#include <pipewire/extensions/metadata.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/pod/builder.h>
 #include <spa/support/log.h>
 #include <spa/utils/dict.h>
+#include <spa/utils/json.h>
 #include <spa/utils/result.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -53,6 +58,11 @@ constexpr std::array<spa_audio_format, PROBE_BIT_DEPTHS.size()> PROBE_FORMATS{
 constexpr std::array<const char*, PROBE_BIT_DEPTHS.size()> PROBE_FORMAT_NAMES{"S8", "S16_LE",
                                                                               "S24_LE", "S32_LE"};
 
+/// SPA's channel id per Speaker, in the enum's order.
+constexpr std::array<uint32_t, 8> SPEAKER_POSITIONS{
+    SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR, SPA_AUDIO_CHANNEL_FC, SPA_AUDIO_CHANNEL_LFE,
+    SPA_AUDIO_CHANNEL_RL, SPA_AUDIO_CHANNEL_RR, SPA_AUDIO_CHANNEL_SL, SPA_AUDIO_CHANNEL_SR};
+
 /// Maps the stream's bit depth onto the SPA format it is carried in.
 bool spa_format_for(uint8_t bits_per_sample, spa_audio_format& format) {
     for (size_t i = 0; i < PROBE_BIT_DEPTHS.size(); ++i) {
@@ -67,8 +77,18 @@ bool spa_format_for(uint8_t bits_per_sample, spa_audio_format& format) {
 /// The registry walk's state, shared between its callbacks and the thread waiting on them.
 struct RegistryWalk {
     pw_thread_loop* loop{nullptr};
+    pw_core* core{nullptr};
+    pw_registry* registry{nullptr};
     std::vector<const char*> media_classes;
     std::vector<PipeWireNode> nodes;
+    /// The registry id of each entry of `nodes`.
+    std::vector<uint32_t> node_ids;
+    /// The node id of every input port seen, one entry per port.
+    std::vector<uint32_t> input_port_nodes;
+    /// The session manager's "default" metadata, bound to read the default sink from.
+    pw_metadata* metadata{nullptr};
+    spa_hook metadata_hook{};
+    std::string default_sink;
     int sync_seq{0};
     bool done{false};
     bool failed{false};
@@ -76,10 +96,75 @@ struct RegistryWalk {
     std::string error_message;
 };
 
-void registry_global_cb(void* data, uint32_t /*id*/, uint32_t /*permissions*/, const char* type,
+/// The node a `default.audio.sink` metadata value names: the "name" member of its JSON object.
+std::string default_node_name(const char* value) {
+    spa_json object{};
+    spa_json members{};
+    spa_json_init(&object, value, std::strlen(value));
+    if (spa_json_enter_object(&object, &members) <= 0) {
+        return "";
+    }
+    char key[64];
+    while (spa_json_get_string(&members, key, sizeof(key)) > 0) {
+        if (std::strcmp(key, "name") == 0) {
+            char name[512];
+            return (spa_json_get_string(&members, name, sizeof(name)) > 0) ? name : "";
+        }
+        const char* skipped = nullptr;
+        if (spa_json_next(&members, &skipped) <= 0) {
+            break;
+        }
+    }
+    return "";
+}
+
+int metadata_property_cb(void* data, uint32_t /*subject*/, const char* key, const char* /*type*/,
+                         const char* value) {
+    auto* walk = static_cast<RegistryWalk*>(data);
+    if (key != nullptr && value != nullptr && std::strcmp(key, "default.audio.sink") == 0) {
+        walk->default_sink = default_node_name(value);
+    }
+    return 0;
+}
+
+// Zeroed then assigned: these structs gain members across PipeWire releases, so never list them.
+constexpr pw_metadata_events METADATA_EVENTS = [] {
+    pw_metadata_events events{};
+    events.version = PW_VERSION_METADATA_EVENTS;
+    events.property = metadata_property_cb;
+    return events;
+}();
+
+void registry_global_cb(void* data, uint32_t id, uint32_t /*permissions*/, const char* type,
                         uint32_t /*version*/, const struct spa_dict* props) {
     auto* walk = static_cast<RegistryWalk*>(data);
-    if (props == nullptr || type == nullptr || std::strcmp(type, PW_TYPE_INTERFACE_Node) != 0) {
+    if (props == nullptr || type == nullptr) {
+        return;
+    }
+    if (std::strcmp(type, PW_TYPE_INTERFACE_Port) == 0) {
+        const char* node = spa_dict_lookup(props, PW_KEY_NODE_ID);
+        const char* direction = spa_dict_lookup(props, PW_KEY_PORT_DIRECTION);
+        if (node != nullptr && direction != nullptr && std::strcmp(direction, "in") == 0) {
+            walk->input_port_nodes.push_back(
+                static_cast<uint32_t>(std::strtoul(node, nullptr, 10)));
+        }
+        return;
+    }
+    if (std::strcmp(type, PW_TYPE_INTERFACE_Metadata) == 0) {
+        const char* name = spa_dict_lookup(props, PW_KEY_METADATA_NAME);
+        if (walk->metadata != nullptr || name == nullptr || std::strcmp(name, "default") != 0) {
+            return;
+        }
+        walk->metadata = static_cast<pw_metadata*>(
+            pw_registry_bind(walk->registry, id, type, PW_VERSION_METADATA, 0));
+        if (walk->metadata != nullptr) {
+            pw_metadata_add_listener(walk->metadata, &walk->metadata_hook, &METADATA_EVENTS, walk);
+            // A second round trip, so the walk also waits for the metadata's properties.
+            walk->sync_seq = pw_core_sync(walk->core, PW_ID_CORE, 0);
+        }
+        return;
+    }
+    if (std::strcmp(type, PW_TYPE_INTERFACE_Node) != 0) {
         return;
     }
     const char* media_class = spa_dict_lookup(props, PW_KEY_MEDIA_CLASS);
@@ -100,6 +185,7 @@ void registry_global_cb(void* data, uint32_t /*id*/, uint32_t /*permissions*/, c
         description = spa_dict_lookup(props, PW_KEY_NODE_NICK);
     }
     walk->nodes.push_back({node_name, (description != nullptr) ? description : "", media_class});
+    walk->node_ids.push_back(id);
 }
 
 void core_done_cb(void* data, uint32_t id, int seq) {
@@ -175,6 +261,8 @@ bool pipewire_list_nodes(std::initializer_list<const char*> media_classes,
             pw_core_add_listener(core, &core_hook, &CORE_EVENTS, &walk);
             registry = pw_core_get_registry(core, PW_VERSION_REGISTRY, 0);
         }
+        walk.core = core;
+        walk.registry = registry;
         if (registry != nullptr) {
             pw_registry_add_listener(registry, &registry_hook, &REGISTRY_EVENTS, &walk);
             // A round trip, so the wait ends when the daemon has finished reporting.
@@ -210,6 +298,10 @@ bool pipewire_list_nodes(std::initializer_list<const char*> media_classes,
 
     {
         const LoopLock lock(loop);
+        if (walk.metadata != nullptr) {
+            spa_hook_remove(&walk.metadata_hook);
+            pw_proxy_destroy(reinterpret_cast<pw_proxy*>(walk.metadata));
+        }
         if (registry != nullptr) {
             spa_hook_remove(&registry_hook);
             pw_proxy_destroy(reinterpret_cast<pw_proxy*>(registry));
@@ -226,6 +318,11 @@ bool pipewire_list_nodes(std::initializer_list<const char*> media_classes,
 
     if (!answered) {
         return false;
+    }
+    for (size_t i = 0; i < walk.nodes.size(); ++i) {
+        walk.nodes[i].input_ports = static_cast<uint32_t>(std::count(
+            walk.input_port_nodes.begin(), walk.input_port_nodes.end(), walk.node_ids[i]));
+        walk.nodes[i].default_sink = walk.nodes[i].name == walk.default_sink;
     }
     out = std::move(walk.nodes);
     return true;
@@ -264,7 +361,20 @@ PipeWireGuard::~PipeWireGuard() {
 }
 
 PipeWireSink::PipeWireSink(std::string device, uint32_t buffer_ms)
-    : device_(std::move(device)), buffer_ms_(buffer_ms) {}
+    : device_(std::move(device)), buffer_ms_(buffer_ms) {
+    std::vector<PipeWireNode> nodes;
+    std::string error;
+    if (!pipewire_list_nodes({"Audio/Sink"}, nodes, error)) {
+        return;
+    }
+    // The node a stream lands on: the one -o named, else the session manager's default sink.
+    const auto target = std::find_if(nodes.begin(), nodes.end(), [this](const PipeWireNode& n) {
+        return this->device_.empty() ? n.default_sink : n.name == this->device_;
+    });
+    if (target != nodes.end()) {
+        this->multichannel_ = multichannel_counts(target->input_ports);
+    }
+}
 
 PipeWireSink::~PipeWireSink() {
     // A sink destroyed without stop() must still release its stream before pw_ goes.
@@ -281,7 +391,12 @@ std::string PipeWireSink::name() const {
 }
 
 SinkCapabilities PipeWireSink::capabilities() const {
-    return SinkCapabilities::permissive();
+    SinkCapabilities caps = SinkCapabilities::permissive();
+    // The server converts rate and depth at any channel count.
+    for (const uint8_t count : this->multichannel_) {
+        caps.multichannel.push_back({count, caps.rates, caps.bit_depths});
+    }
+    return caps;
 }
 
 bool PipeWireSink::probe(const std::string& device, std::string& error) {
@@ -743,6 +858,12 @@ bool PipeWireSink::open_stream_(uint32_t sample_rate, uint8_t channels, uint8_t 
     } else if (channels == 2) {
         info.position[0] = SPA_AUDIO_CHANNEL_FL;
         info.position[1] = SPA_AUDIO_CHANNEL_FR;
+    } else {
+        // 5.1 and 7.1 carry named positions, which the graph pairs with the node's own.
+        const std::span<const Speaker> layout = stream_layout(channels);
+        for (size_t i = 0; i < layout.size(); ++i) {
+            info.position[i] = SPEAKER_POSITIONS[static_cast<size_t>(layout[i])];
+        }
     }
     const spa_pod* params[1];
     params[0] = spa_format_audio_raw_build(&builder, SPA_PARAM_EnumFormat, &info);

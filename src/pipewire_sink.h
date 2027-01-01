@@ -99,6 +99,8 @@ struct PipeWireNode {
     std::string name;
     std::string description;
     std::string media_class;
+    uint32_t input_ports{0};   ///< a sink has one per channel it plays
+    bool default_sink{false};  ///< where the session manager sends a stream that names no node
 };
 
 /// Walks the daemon's registry once on a private loop for nodes of any of `media_classes`.
@@ -129,7 +131,7 @@ public:
     /// Logs the graph's quantum once per stream and makes the delayed reconnect when one is due.
     void poll(int64_t now_ms) override;
 
-    /// The whole ladder: the graph converts whatever the stream sends.
+    /// The whole ladder, which the graph converts; 5.1 and 7.1 as far as the node has channels.
     SinkCapabilities capabilities() const override;
 
     /// Checks that a daemon is reachable and has the named node.
@@ -177,6 +179,8 @@ private:
     std::string device_;
     /// Ring size to aim for, in milliseconds, before the floors in ring_capacity_() apply.
     uint32_t buffer_ms_;
+    /// The 5.1 and 7.1 counts the node had channels for at startup.
+    std::vector<uint8_t> multichannel_;
 
     /// Serialises the stream, the format fields and the ring's producer side.
     std::mutex mutex_;

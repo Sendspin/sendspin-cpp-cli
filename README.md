@@ -191,6 +191,13 @@ Entries go first, in order; the rest of the player's formats still follow, so th
 preference, not a restriction. See
 [Buffering and audio format](https://github.com/Sendspin/sendspin-cpp-cli/wiki/Advanced-Usage#buffering-and-audio-format).
 
+### 5.1 and 7.1
+
+On Linux the player also offers six- and eight-channel formats, after its stereo ones, when
+the output has the channels for them: a PulseAudio sink or PipeWire node with that many
+channels, or an ALSA PCM that takes them. Each channel then plays on its own speaker. See
+[5.1 and 7.1 output](https://github.com/Sendspin/sendspin-cpp-cli/wiki/Advanced-Usage#51-and-71-output).
+
 ### Volume
 
 ```bash

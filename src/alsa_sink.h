@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -149,6 +150,8 @@ private:
     uint32_t rate_{0};
     uint8_t channels_{0};
     uint8_t bits_{0};
+    /// Stream channel per device channel for 5.1 and 7.1; empty when the device is in stream order.
+    std::vector<uint8_t> channel_order_;
     size_t bytes_per_frame_{0};
     /// Ring and period of the open PCM, in frames; zero while closed.
     snd_pcm_uframes_t buffer_frames_{0};
@@ -165,7 +168,7 @@ private:
     std::vector<uint8_t> silence_;
     /// The format last announced; survives close_device_() so poll() can reopen at it.
     StreamFormat last_format_{};
-    /// Scratch for volume-scaled samples, reused across writes.
+    /// Scratch for volume-scaled and reordered samples, reused across writes.
     std::vector<uint8_t> scaled_;
 
     /// Set before stop() takes the mutex, so an in-flight write() bails out promptly.
@@ -210,6 +213,12 @@ private:
     int mixer_ramp_step_{0};
     int64_t mixer_ramp_next_ms_{0};
 };
+
+/// Finds the stream channel each channel of a PCM plays, from the PCM's channel map.
+/// @param positions The SND_CHMAP_* position of each PCM channel.
+/// @param order As channel_order() fills it.
+/// @return false when the positions are not the speakers of 5.1 or 7.1, each exactly once.
+bool alsa_channel_order(std::span<const unsigned int> positions, std::vector<uint8_t>& order);
 
 /// Maps a 0-100 volume onto a hardware mixer's dB range on `curve`, clamped to its floor.
 long mixer_dB_for_volume(long min, long max, uint8_t volume, MixerCurve curve = MixerCurve::kSpec);

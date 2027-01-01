@@ -14,6 +14,7 @@
 
 #include "pulse_sink.h"
 
+#include "channel_layout.h"
 #include "log.h"
 #include "pcm_volume.h"
 
@@ -24,6 +25,7 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -49,6 +51,13 @@ constexpr std::array<pa_sample_format_t, PROBE_BIT_DEPTHS.size()> PROBE_FORMATS{
 /// How this backend spells PROBE_BIT_DEPTHS, in the same order: PulseAudio's own names.
 constexpr std::array<const char*, PROBE_BIT_DEPTHS.size()> PROBE_FORMAT_NAMES{"u8", "s16le",
                                                                               "s24le", "s32le"};
+
+/// PulseAudio's position per Speaker, in the enum's order.
+constexpr std::array<pa_channel_position_t, 8> SPEAKER_POSITIONS{
+    PA_CHANNEL_POSITION_FRONT_LEFT,   PA_CHANNEL_POSITION_FRONT_RIGHT,
+    PA_CHANNEL_POSITION_FRONT_CENTER, PA_CHANNEL_POSITION_LFE,
+    PA_CHANNEL_POSITION_REAR_LEFT,    PA_CHANNEL_POSITION_REAR_RIGHT,
+    PA_CHANNEL_POSITION_SIDE_LEFT,    PA_CHANNEL_POSITION_SIDE_RIGHT};
 
 /// Maps the stream's bit depth onto the PulseAudio sample format it is carried in.
 bool pulse_format_for(uint8_t bits_per_sample, pa_sample_format_t& format) {
@@ -93,6 +102,58 @@ void server_info_cb(pa_context* /*context*/, const pa_server_info* info, void* u
         query->default_sink = info->default_sink_name;
     }
     query->finish(info != nullptr);
+}
+
+void routed_stream_cb(pa_stream* stream, void* userdata) {
+    auto* query = static_cast<PulseQuery*>(userdata);
+    const pa_stream_state_t state = pa_stream_get_state(stream);
+    if (state == PA_STREAM_CREATING) {
+        return;
+    }
+    // The first settled state is the answer; a later one must not finish the query again.
+    pa_stream_set_state_callback(stream, nullptr, nullptr);
+    query->finish(state == PA_STREAM_READY);
+}
+
+/// Name of the sink a stream that names none lands on, asked by opening one corked and dropping
+/// it again; empty when the server will not say. The mainloop lock must NOT be held.
+std::string routed_sink_name(PulseConnection& conn) {
+    const pa_sample_spec spec{PA_SAMPLE_S16LE, 48000, 2};
+    // With the FIX flags the stream takes its sink's own format, so the sink keeps its rate.
+    const auto flags =
+        static_cast<pa_stream_flags_t>(PA_STREAM_START_CORKED | PA_STREAM_FIX_FORMAT |
+                                       PA_STREAM_FIX_RATE | PA_STREAM_FIX_CHANNELS);
+    PulseQuery query;
+    query.conn = &conn;
+    pa_stream* stream = nullptr;
+    {
+        const MainloopLock lock(conn.mainloop());
+        // Same context and name as the playback stream: a remembered sink is keyed on them.
+        stream = pa_stream_new(conn.context(), PULSE_APP_NAME, &spec, nullptr);
+        if (stream == nullptr) {
+            return "";
+        }
+        pa_stream_set_state_callback(stream, routed_stream_cb, &query);
+        if (pa_stream_connect_playback(stream, nullptr, nullptr, flags, nullptr, nullptr) < 0) {
+            // The context keeps the stream until it closes and would call back into this frame.
+            pa_stream_set_state_callback(stream, nullptr, nullptr);
+            pa_stream_unref(stream);
+            return "";
+        }
+    }
+    const bool settled =
+        conn.wait_for([&query] { return query.done.load(std::memory_order_acquire); });
+
+    std::string name;
+    const MainloopLock lock(conn.mainloop());
+    pa_stream_set_state_callback(stream, nullptr, nullptr);
+    if (settled && !query.failed) {
+        const char* device = pa_stream_get_device_name(stream);
+        name = (device != nullptr) ? device : "";
+    }
+    pa_stream_disconnect(stream);
+    pa_stream_unref(stream);
+    return name;
 }
 
 }  // namespace
@@ -251,7 +312,9 @@ PulseAudioSink::PulseAudioSink(std::string device, uint32_t buffer_ms)
     if (!this->conn_.connect(error)) {
         // Degrade to discarding; configure() reconnects.
         cli_log(LogLevel::ERROR, "pulse: %s", error.c_str());
+        return;
     }
+    this->multichannel_ = multichannel_counts(this->sink_channels_());
 }
 
 PulseAudioSink::~PulseAudioSink() {
@@ -268,7 +331,12 @@ std::string PulseAudioSink::name() const {
 }
 
 SinkCapabilities PulseAudioSink::capabilities() const {
-    return SinkCapabilities::permissive();
+    SinkCapabilities caps = SinkCapabilities::permissive();
+    // The server converts rate and depth at any channel count.
+    for (const uint8_t count : this->multichannel_) {
+        caps.multichannel.push_back({count, caps.rates, caps.bit_depths});
+    }
+    return caps;
 }
 
 bool PulseAudioSink::probe(const std::string& device, std::string& error) {
@@ -679,9 +747,19 @@ bool PulseAudioSink::open_stream_(uint32_t sample_rate, uint8_t channels, uint8_
         PA_STREAM_ADJUST_LATENCY | PA_STREAM_INTERPOLATE_TIMING | PA_STREAM_AUTO_TIMING_UPDATE);
     const char* device = this->device_.empty() ? nullptr : this->device_.c_str();
 
+    // 5.1 and 7.1 go out with named positions, which the server pairs with the sink's own.
+    const std::span<const Speaker> layout = stream_layout(channels);
+    pa_channel_map map{};
+    pa_channel_map_init(&map);
+    map.channels = static_cast<uint8_t>(layout.size());
+    for (size_t i = 0; i < layout.size(); ++i) {
+        map.map[i] = SPEAKER_POSITIONS[static_cast<size_t>(layout[i])];
+    }
+
     {
         const MainloopLock ml(this->conn_.mainloop());
-        this->stream_ = pa_stream_new(this->conn_.context(), PULSE_APP_NAME, &spec, nullptr);
+        this->stream_ = pa_stream_new(this->conn_.context(), PULSE_APP_NAME, &spec,
+                                      layout.empty() ? nullptr : &map);
         if (this->stream_ == nullptr) {
             cli_log(LogLevel::ERROR, "pulse: cannot create a stream: %s",
                     pa_strerror(pa_context_errno(this->conn_.context())));
@@ -817,6 +895,24 @@ void PulseAudioSink::report_failed_recovery_(const std::string& reason) {
     cli_log(retrying ? LogLevel::DEBUG : LogLevel::WARN, "pulse: '%s' is not back: %s%s",
             this->name().c_str(), reason.c_str(),
             retrying ? " -- trying again shortly" : " -- discarding until the next stream");
+}
+
+uint32_t PulseAudioSink::sink_channels_() {
+    std::vector<PulseSinkInfo> sinks;
+    if (!list_sinks(this->conn_, sinks)) {
+        return 0;
+    }
+    const bool has_multichannel = std::any_of(
+        sinks.begin(), sinks.end(),
+        [](const PulseSinkInfo& s) { return !multichannel_counts(s.spec.channels).empty(); });
+    std::string target = this->device_;
+    // Asking wakes a suspended sink for a few seconds, so only where a sink could carry 5.1.
+    if (target.empty() && has_multichannel) {
+        target = routed_sink_name(this->conn_);
+    }
+    const auto sink = std::find_if(sinks.begin(), sinks.end(),
+                                   [&target](const PulseSinkInfo& s) { return s.name == target; });
+    return (sink != sinks.end()) ? sink->spec.channels : 0;
 }
 
 bool PulseAudioSink::stream_alive_() const {
