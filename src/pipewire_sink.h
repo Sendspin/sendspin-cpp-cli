@@ -117,7 +117,8 @@ class PipeWireSink final : public AudioSink {
 public:
     /// @param device Node name, or empty for the graph's default.
     /// @param buffer_ms Requested ring size; the graph's quantum is the floor.
-    PipeWireSink(std::string device, uint32_t buffer_ms);
+    /// @param channel_map --channel-map's speaker per node channel; empty lets the graph place.
+    PipeWireSink(std::string device, uint32_t buffer_ms, std::vector<Speaker> channel_map = {});
     ~PipeWireSink() override;
 
     std::string name() const override;
@@ -167,8 +168,8 @@ private:
     bool stream_alive_() const;
     /// Ring size in bytes. Caller holds mutex_ and the format fields are set.
     size_t ring_capacity_() const;
-    /// Scales `frames` of `data` along a ramp, without advancing it. Caller holds mutex_.
-    /// @return scratch_ when anything was scaled, else `data`.
+    /// Scales `frames` of `data` along a ramp, without advancing it, and reorders a mapped stream.
+    /// @return scratch_ when anything changed, else `data`. Caller holds mutex_.
     const uint8_t* stage_(const uint8_t* data, size_t frames, uint64_t start, uint64_t target);
     void update_target_multiplier_();
 
@@ -179,6 +180,8 @@ private:
     std::string device_;
     /// Ring size to aim for, in milliseconds, before the floors in ring_capacity_() apply.
     uint32_t buffer_ms_;
+    /// --channel-map's speaker per node channel; empty lets the graph place the channels.
+    std::vector<Speaker> channel_map_;
     /// The 5.1 and 7.1 counts the node had channels for at startup.
     std::vector<uint8_t> multichannel_;
 
@@ -198,7 +201,9 @@ private:
     size_t bytes_per_frame_{0};
     /// Per-frame gain increment for this stream's rate, from volume_ramp_step().
     uint64_t ramp_step_{0};
-    /// Scaled copy of the caller's PCM, reused across writes.
+    /// Stream channel per node channel for a stream --channel-map covers, from channel_order().
+    std::vector<uint8_t> channel_order_;
+    /// Staged copy of the caller's PCM, reused across writes.
     std::vector<uint8_t> scratch_;
     /// The quantum the graph last asked for, in frames; written by process().
     std::atomic<uint32_t> quantum_frames_{0};

@@ -291,6 +291,22 @@ Whether they are offered depends on the output:
 A stream's channels arrive in FLAC's order: front left, front right, center, LFE, rear
 left, rear right, then side left and side right for 7.1.
 
+For a device that plays channels on the wrong speakers, `--channel-map <speaker,...>`
+names the speaker on each of its outputs, in the device's own output order:
+
+```bash
+sendspin-cli -o hw:2,0 --channel-map fl,fr,rl,rr,fc,lfe
+```
+
+The list is the six speakers of 5.1 (`fl`, `fr`, `fc`, `lfe`, `rl`, `rr`) or the eight of
+7.1 (those and `sl`, `sr`), each once. The player then offers only that layout next to
+stereo, and writes each of its channels to the output with that speaker: on ALSA instead
+of reading the PCM's channel map, on `pulse` and `pipewire` by pairing the stream's
+channels with the sink's in the order listed, not by name. On `pulse` the player reads the
+sink's channels when it starts, so the map belongs to the sink that is the target then:
+name it with `-o pulse:<sink>` to be sure. Stereo streams play as before. An output that
+cannot play that many channels refuses to start.
+
 ## Identity
 
 The client id a server files this player's volume, group, and pairing under is the public

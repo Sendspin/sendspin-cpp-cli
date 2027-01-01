@@ -32,6 +32,11 @@
 # A format the advertised list does not carry refuses to start.
 #audio-format = flac:48000:24:2,pcm:48000:24:2
 
+# The speaker on each output of a 5.1 or 7.1 device, in the device's own output order, for a
+# device that plays channels on the wrong speakers: fl fr fc lfe rl rr, and sl sr for 7.1.
+# ALSA, PulseAudio and PipeWire outputs only.
+#channel-map = fl,fr,rl,rr,fc,lfe
+
 # The port this player's own WebSocket server listens on, for a server that connects in.
 #port = 8928
 

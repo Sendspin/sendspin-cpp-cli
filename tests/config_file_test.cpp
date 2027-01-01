@@ -471,6 +471,22 @@ TEST(ConfigPrecedence, AudioFormatTakesTheSameOrderedListAsTheFlag) {
               sendspin::SendspinCodecFormat::OPUS);
 }
 
+TEST(ConfigPrecedence, ChannelMapTakesTheSameListAsTheFlag) {
+    ScratchDir scratch;
+    ASSERT_TRUE(scratch.created());
+    const std::string config = scratch.write("config", "channel-map = fl,fr,rl,rr,fc,lfe\n");
+
+    Parse from_file({}, config);
+    ASSERT_TRUE(from_file.ok()) << from_file.diagnostics();
+    EXPECT_EQ(from_file.options().channel_map,
+              (std::vector<Speaker>{Speaker::FrontLeft, Speaker::FrontRight, Speaker::RearLeft,
+                                    Speaker::RearRight, Speaker::FrontCenter, Speaker::Lfe}));
+
+    Parse overridden({"--channel-map", "fl,fr,fc,lfe,rl,rr,sl,sr"}, config);
+    ASSERT_TRUE(overridden.ok()) << overridden.diagnostics();
+    EXPECT_EQ(overridden.options().channel_map.size(), 8U);
+}
+
 TEST(ConfigPrecedence, ABooleanFlagOnTheCommandLineBeatsAFalseInTheFile) {
     ScratchDir scratch;
     ASSERT_TRUE(scratch.created());

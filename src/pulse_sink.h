@@ -133,6 +133,7 @@ struct PulseSinkInfo {
     std::string description;
     std::string monitor_source;
     pa_sample_spec spec{};
+    pa_channel_map channel_map{};
 };
 
 /// Asks the server for every sink it has. The mainloop lock must NOT be held.
@@ -154,7 +155,8 @@ class PulseAudioSink final : public AudioSink {
 public:
     /// @param device Sink name, or empty for the server's default.
     /// @param buffer_ms Requested server buffer; the server's minimum wins.
-    PulseAudioSink(std::string device, uint32_t buffer_ms);
+    /// @param channel_map --channel-map's speaker per sink channel; empty lets the server place.
+    PulseAudioSink(std::string device, uint32_t buffer_ms, std::vector<Speaker> channel_map = {});
     ~PulseAudioSink() override;
 
     std::string name() const override;
@@ -194,12 +196,13 @@ private:
     bool reopen_in_place_();
     /// Logs a failed recovery attempt and what happens next. Caller holds mutex_.
     void report_failed_recovery_(const std::string& reason);
-    /// Channel count of the sink a stream would play on; 0 when the server will not say or has
-    /// no sink with the channels for 5.1. The mainloop lock must NOT be held.
-    uint32_t sink_channels_();
+    /// Channel map of the sink a stream would play on; no channels when the server will not say
+    /// or has no sink with the channels for 5.1. The mainloop lock must NOT be held.
+    pa_channel_map sink_channel_map_();
     /// True while the context and the stream are both usable. Caller holds mutex_.
     bool stream_alive_() const;
-    /// Scales `frames` of `data` along a ramp and converts 8-bit; does not advance the ramp.
+    /// Scales `frames` of `data` along a ramp, reorders a mapped stream and converts 8-bit; does
+    /// not advance the ramp.
     /// @return scratch_ when anything changed, else `data`. Caller holds mutex_.
     const uint8_t* stage_(const uint8_t* data, size_t frames, uint64_t start, uint64_t target);
     void update_target_multiplier_();
@@ -210,6 +213,10 @@ private:
     /// The sink name as -o spelled it, empty for the server's default.
     std::string device_;
     uint32_t buffer_ms_;
+    /// --channel-map's speaker per sink channel; empty lets the server place the channels.
+    std::vector<Speaker> channel_map_;
+    /// The sink's own channel map at startup; a mapped stream goes out under its names.
+    pa_channel_map sink_map_{};
     /// The 5.1 and 7.1 counts the sink had channels for at startup.
     std::vector<uint8_t> multichannel_;
 
@@ -224,7 +231,9 @@ private:
     size_t bytes_per_frame_{0};
     /// Per-frame gain increment for this stream's rate, from volume_ramp_step().
     uint64_t ramp_step_{0};
-    /// Scaled copy of the caller's PCM, reused across writes.
+    /// Stream channel per sink channel for a stream --channel-map covers, from channel_order().
+    std::vector<uint8_t> channel_order_;
+    /// Staged copy of the caller's PCM, reused across writes.
     std::vector<uint8_t> scratch_;
 
     /// Bumped on open, close or flush; a write() that waited compares it on waking.

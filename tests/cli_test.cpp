@@ -282,6 +282,37 @@ TEST(ParseOptions, ABadAudioFormatListIsRefusedNamingTheEntry) {
     }
 }
 
+// --channel-map
+
+TEST(ParseOptions, ChannelMapNamesTheSpeakerOnEachOutput) {
+    Parse parse({"--channel-map", "fl,fr,rl,rr,fc,lfe"});
+
+    ASSERT_TRUE(parse.ok()) << parse.diagnostics();
+    EXPECT_EQ(parse.options().channel_map,
+              (std::vector<Speaker>{Speaker::FrontLeft, Speaker::FrontRight, Speaker::RearLeft,
+                                    Speaker::RearRight, Speaker::FrontCenter, Speaker::Lfe}));
+}
+
+TEST(ParseOptions, ChannelMapDefaultsToNone) {
+    Parse parse({});
+
+    ASSERT_TRUE(parse.ok()) << parse.diagnostics();
+    EXPECT_TRUE(parse.options().channel_map.empty());
+}
+
+TEST(ParseOptions, ABadChannelMapIsRefusedNamingTheSpeakers) {
+    for (const char* value : {"fl,fr", "fl,fr,fc,lfe,rl,xx", "fl,fl,fc,lfe,rl,rr"}) {
+        Parse parse({"--channel-map", value});
+
+        EXPECT_FALSE(parse.ok()) << value;
+        EXPECT_NE(parse.diagnostics().find("error: invalid --channel-map '" + std::string(value)),
+                  std::string::npos)
+            << value << ": " << parse.diagnostics();
+        EXPECT_NE(parse.diagnostics().find("fl, fr, fc, lfe, rl, rr"), std::string::npos)
+            << value << ": " << parse.diagnostics();
+    }
+}
+
 // --port
 
 TEST(ParseOptions, PortBounds) {
@@ -1483,6 +1514,14 @@ TEST(ParseOptions, ExplicitlyGivenTracksEveryOption) {
         EXPECT_TRUE(parse.options().was_given(opt))
             << "option " << static_cast<unsigned>(opt) << " not recorded as given";
     }
+}
+
+TEST(ParseOptions, KeepAliveDoesNotMarkTheOutputAsGiven) {
+    Parse parse({"--keep-output-alive", "10"});
+
+    ASSERT_TRUE(parse.ok()) << parse.diagnostics();
+    EXPECT_TRUE(parse.options().was_given(Opt::KeepAlive));
+    EXPECT_FALSE(parse.options().was_given(Opt::Device));
 }
 
 TEST(ParseOptions, AValueEqualToTheDefaultStillCountsAsGiven) {

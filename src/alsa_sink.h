@@ -48,8 +48,9 @@ class AlsaAudioSink final : public AudioSink {
 public:
     /// @param buffer_ms Ring size request, already range-checked; ALSA rounds it to the card.
     /// @param mixer_spec `card:control` of a hardware mixer, e.g. `1:Digital`; empty for software.
+    /// @param channel_map --channel-map's speaker per device channel; empty asks the device.
     AlsaAudioSink(std::string device, uint32_t buffer_ms, std::string mixer_spec = {},
-                  MixerCurve curve = MixerCurve::kSpec);
+                  MixerCurve curve = MixerCurve::kSpec, std::vector<Speaker> channel_map = {});
     ~AlsaAudioSink() override;
 
     std::string name() const override;
@@ -143,6 +144,8 @@ private:
     std::string mixer_spec_;
     /// Curve mapping volume onto the mixer's dB range; kSpec unless configured otherwise.
     MixerCurve mixer_curve_{MixerCurve::kSpec};
+    /// --channel-map's speaker per device channel; empty asks the device.
+    std::vector<Speaker> channel_map_;
 
     /// Serialises every snd_pcm_* call and the fields describing the open stream.
     std::mutex device_mutex_;

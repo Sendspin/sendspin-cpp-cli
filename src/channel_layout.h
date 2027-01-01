@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace sendspin_cli {
@@ -40,7 +41,13 @@ enum class Speaker : uint8_t {
 std::span<const Speaker> stream_layout(uint8_t channels);
 
 /// The 5.1 and 7.1 channel counts a device with `outputs` channels has a speaker each for.
-std::vector<uint8_t> multichannel_counts(uint32_t outputs);
+/// @param map A --channel-map, which leaves only the count it names; empty for none.
+std::vector<uint8_t> multichannel_counts(uint32_t outputs, std::span<const Speaker> map = {});
+
+/// Parses a --channel-map: the speaker on each device output, e.g. `fl,fr,rl,rr,fc,lfe`.
+/// @param error Set to the reason, without the flag's name.
+/// @return true when the list names the speakers of 5.1 or of 7.1, each exactly once.
+bool parse_channel_map(const std::string& list, std::vector<Speaker>& out, std::string& error);
 
 /// Finds the stream channel each device channel plays, from the speaker on each device channel.
 /// @param order One stream channel per device channel; empty when the device is in stream order.

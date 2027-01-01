@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "channel_layout.h"
+
 #include <sendspin/client.h>
 #include <sendspin/config.h>
 
@@ -83,6 +85,7 @@ enum class Opt : unsigned {
     Manufacturer,     ///< --manufacturer
     ProductName,      ///< --product-name
     AudioFormat,      ///< --audio-format
+    ChannelMap,       ///< --channel-map
     AllowUnpaired,    ///< --allow-unpaired
     Input,            ///< --input
     PairingCode,      ///< --pairing-code
@@ -94,6 +97,9 @@ enum class Opt : unsigned {
     KeepAlive,        ///< --keep-output-alive
     SignalThreshold,  ///< --signal-threshold
 };
+
+// Options records one bit per option; SignalThreshold is the last.
+static_assert(static_cast<unsigned>(Opt::SignalThreshold) < 64);
 
 /// Everything the flag surface configures.
 struct Options {
@@ -163,6 +169,10 @@ struct Options {
 
     /// --audio-format <codec:rate:depth:channels>[,...]: preferred formats, in priority order.
     std::vector<sendspin::AudioSupportedFormatObject> audio_formats;
+
+    /// --channel-map <speaker,...>: the speaker on each output of a 5.1 or 7.1 device, in output
+    /// order; empty leaves the placement to the backend.
+    std::vector<Speaker> channel_map;
 
     /// --state-dir <dir>: where remembered state lives; empty uses state_store_path()'s search.
     std::string state_dir;

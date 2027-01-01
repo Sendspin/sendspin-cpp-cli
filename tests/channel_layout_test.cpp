@@ -22,6 +22,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace sendspin_cli {
@@ -144,6 +146,49 @@ TEST(ChannelLayout, ReorderTouchesOnlyTheFramesGiven) {
     const size_t frame_bytes = order.size() * 2;
     EXPECT_EQ(pcm[0], uint8_t{7U << 4U});
     EXPECT_TRUE(std::equal(pcm.begin() + frame_bytes, pcm.end(), original.begin() + frame_bytes));
+}
+
+TEST(ChannelLayout, AChannelMapLeavesOnlyTheCountItNames) {
+    const std::span<const Speaker> six = stream_layout(6);
+    const std::span<const Speaker> eight = stream_layout(8);
+    EXPECT_EQ(multichannel_counts(8, six), (std::vector<uint8_t>{6}));
+    EXPECT_EQ(multichannel_counts(6, six), (std::vector<uint8_t>{6}));
+    EXPECT_EQ(multichannel_counts(8, eight), (std::vector<uint8_t>{8}));
+    EXPECT_TRUE(multichannel_counts(6, eight).empty());
+    EXPECT_TRUE(multichannel_counts(2, six).empty());
+}
+
+TEST(ChannelLayout, AChannelMapNamesTheSpeakerOnEachOutput) {
+    std::vector<Speaker> map;
+    std::string error;
+    ASSERT_TRUE(parse_channel_map("fl,fr,rl,rr,fc,lfe", map, error)) << error;
+    EXPECT_EQ(map, (std::vector<Speaker>{Speaker::FrontLeft, Speaker::FrontRight, Speaker::RearLeft,
+                                         Speaker::RearRight, Speaker::FrontCenter, Speaker::Lfe}));
+
+    ASSERT_TRUE(parse_channel_map("sl,sr,fl,fr,fc,lfe,rl,rr", map, error)) << error;
+    EXPECT_EQ(map, (std::vector<Speaker>{Speaker::SideLeft, Speaker::SideRight, Speaker::FrontLeft,
+                                         Speaker::FrontRight, Speaker::FrontCenter, Speaker::Lfe,
+                                         Speaker::RearLeft, Speaker::RearRight}));
+}
+
+TEST(ChannelLayout, ABadChannelMapIsRefusedWithTheReason) {
+    const std::pair<const char*, const char*> cases[] = {
+        {"fl,fr,xx,rr,fc,lfe", "unknown speaker 'xx'"},
+        {"fl,fr,FC,lfe,rl,rr", "unknown speaker 'FC'"},
+        {"", "unknown speaker ''"},
+        {"fl,fr,fc,lfe,rl,rr,", "unknown speaker ''"},
+        {"fl,fr", "the six speakers of 5.1"},
+        {"fl,fl,fc,lfe,rl,rr", "each once"},
+        {"fl,fr,fc,lfe,sl,sr", "the six speakers of 5.1 (fl, fr, fc, lfe, rl, rr)"},
+        {"fl,fr,fc,lfe,rl,rr,sl", "the eight of 7.1"},
+    };
+    for (const auto& [list, reason] : cases) {
+        std::vector<Speaker> map{Speaker::Lfe};
+        std::string error;
+        EXPECT_FALSE(parse_channel_map(list, map, error)) << list;
+        EXPECT_NE(error.find(reason), std::string::npos) << list << ": " << error;
+        EXPECT_EQ(map, (std::vector<Speaker>{Speaker::Lfe})) << list;
+    }
 }
 
 }  // namespace

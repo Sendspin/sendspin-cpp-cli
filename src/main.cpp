@@ -52,6 +52,7 @@
 #include <windows.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -725,8 +726,9 @@ int main(int argc, char* argv[]) {
     }
 
     std::string sink_error;
-    std::unique_ptr<AudioSink> sink = make_audio_sink(opts.device, opts.buffer_ms, opts.alsa_mixer,
-                                                      opts.alsa_mixer_curve, sink_error);
+    std::unique_ptr<AudioSink> sink =
+        make_audio_sink(opts.device, opts.buffer_ms, opts.alsa_mixer, opts.alsa_mixer_curve,
+                        opts.channel_map, sink_error);
     if (!sink) {
         log_fatal(LOG_TAG_AUDIO, "%s", sink_error.c_str());
         return 1;
@@ -849,6 +851,17 @@ int main(int argc, char* argv[]) {
     }
 
     std::vector<sendspin::AudioSupportedFormatObject> formats = advertised_formats(*sink);
+    // A map only places its own channel count; one the device does not offer stops the run.
+    const size_t mapped = opts.channel_map.size();
+    if (mapped != 0 && std::none_of(formats.begin(), formats.end(), [mapped](const auto& format) {
+            return format.channels == mapped;
+        })) {
+        log_fatal(LOG_TAG_AUDIO,
+                  "--channel-map names %zu speakers, but output device '%s' offers no %zu-channel "
+                  "format -- refusing to start.",
+                  mapped, sink->name().c_str(), mapped);
+        return 1;
+    }
     // Pins reorder the advertised list; a pin it does not carry stops the run.
     if (!opts.audio_formats.empty()) {
         const std::vector<sendspin::AudioSupportedFormatObject> missing =

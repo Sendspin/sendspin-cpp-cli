@@ -360,8 +360,8 @@ PipeWireGuard::~PipeWireGuard() {
     pw_deinit();
 }
 
-PipeWireSink::PipeWireSink(std::string device, uint32_t buffer_ms)
-    : device_(std::move(device)), buffer_ms_(buffer_ms) {
+PipeWireSink::PipeWireSink(std::string device, uint32_t buffer_ms, std::vector<Speaker> channel_map)
+    : device_(std::move(device)), buffer_ms_(buffer_ms), channel_map_(std::move(channel_map)) {
     std::vector<PipeWireNode> nodes;
     std::string error;
     if (!pipewire_list_nodes({"Audio/Sink"}, nodes, error)) {
@@ -372,7 +372,7 @@ PipeWireSink::PipeWireSink(std::string device, uint32_t buffer_ms)
         return this->device_.empty() ? n.default_sink : n.name == this->device_;
     });
     if (target != nodes.end()) {
-        this->multichannel_ = multichannel_counts(target->input_ports);
+        this->multichannel_ = multichannel_counts(target->input_ports, this->channel_map_);
     }
 }
 
@@ -853,7 +853,12 @@ bool PipeWireSink::open_stream_(uint32_t sample_rate, uint8_t channels, uint8_t 
     info.format = format;
     info.rate = sample_rate;
     info.channels = channels;
-    if (channels == 1) {
+    this->channel_order_.clear();
+    if (this->channel_map_.size() == channels) {
+        // Without positions the graph pairs channels by index, and stage_() does the placing.
+        channel_order(this->channel_map_, this->channel_order_);
+        info.flags = SPA_AUDIO_FLAG_UNPOSITIONED;
+    } else if (channels == 1) {
         info.position[0] = SPA_AUDIO_CHANNEL_MONO;
     } else if (channels == 2) {
         info.position[0] = SPA_AUDIO_CHANNEL_FL;
@@ -1014,13 +1019,17 @@ size_t PipeWireSink::ring_capacity_() const {
 
 const uint8_t* PipeWireSink::stage_(const uint8_t* data, size_t frames, uint64_t start,
                                     uint64_t target) {
-    if (start == target && target == Q32_ONE) {
+    const bool reordering = !this->channel_order_.empty();
+    if (start == target && target == Q32_ONE && !reordering) {
         return data;  // unity, and staying there: the ring can take the caller's bytes as they are
     }
     const size_t bytes = frames * this->bytes_per_frame_;
     this->scratch_.assign(data, data + bytes);
     apply_volume_ramp(this->scratch_.data(), bytes, this->bits_ / 8U, this->channels_, start,
                       target, this->ramp_step_);
+    if (reordering) {
+        reorder_channels(this->scratch_.data(), frames, this->bits_ / 8U, this->channel_order_);
+    }
     return this->scratch_.data();
 }
 
