@@ -66,11 +66,17 @@ struct PlayerView {
     std::string output;
     std::string input;
     bool input_streaming{false};
+    std::string
+        input_signal;  ///< `present`, `absent`, `unknown`, or empty without --signal-threshold
 };
 
 /// One `key=value` line per field, in a fixed order, `version=1` first. A \r or \n inside a
 /// value becomes a space; an unknown or absent value is empty.
 std::string format_status_kv(const StatusSnapshot& snapshot);
+
+/// The payload without its `position_ms` line, which moves on its own while a track plays: what
+/// `watch` compares to decide whether something changed.
+std::string status_kv_without_position(const std::string& payload);
 
 /// Unknown keys are ignored; missing keys keep their defaults.
 /// @return false only when `version` is missing or not 1.

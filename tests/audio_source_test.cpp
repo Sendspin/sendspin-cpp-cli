@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -109,7 +110,7 @@ public:
 };
 
 /// A device with no clock: every read returns a full buffer at once.
-class EagerSource final : public AudioSource {
+class EagerSource : public AudioSource {
 public:
     std::string name() const override {
         return "eager";
@@ -580,6 +581,115 @@ TEST(SourceCapture, DestructionJoinsARunningThread) {
     const size_t at_destruction = recorder.writes();
     std::this_thread::sleep_for(std::chrono::milliseconds(60));
     EXPECT_EQ(recorder.writes(), at_destruction);
+}
+
+TEST(SourceCapture, SignalDetectionCapturesWithoutForwardingWhileIdle) {
+    NullAudioSource source(NullSourceSignal::Tone);
+    RecordingWriter recorder;
+    SourceCapture capture(source, STEREO_16, recorder.writer());
+
+    capture.enable_signal_detection(-50.0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+
+    EXPECT_TRUE(capture.sensing());
+    EXPECT_FALSE(capture.streaming());
+    EXPECT_EQ(recorder.writes(), 0U);
+}
+
+TEST(SourceCapture, SignalDetectionReportsAToneAsPresentOnce) {
+    NullAudioSource source(NullSourceSignal::Tone);
+    RecordingWriter recorder;
+    SourceCapture capture(source, STEREO_16, recorder.writer());
+
+    capture.enable_signal_detection(-50.0);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    std::optional<sendspin::SourceSignal> change;
+    while (!change && std::chrono::steady_clock::now() < deadline) {
+        change = capture.take_signal_change();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    EXPECT_EQ(change, std::optional<sendspin::SourceSignal>(sendspin::SourceSignal::PRESENT));
+    EXPECT_EQ(capture.signal(),
+              std::optional<sendspin::SourceSignal>(sendspin::SourceSignal::PRESENT));
+    EXPECT_EQ(capture.take_signal_change(), std::nullopt);
+}
+
+TEST(SourceCapture, SignalDetectionReportsSilenceAsAbsent) {
+    NullAudioSource source(NullSourceSignal::Silence);
+    RecordingWriter recorder;
+    SourceCapture capture(source, STEREO_16, recorder.writer());
+
+    capture.enable_signal_detection(-50.0);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!capture.signal() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    EXPECT_EQ(capture.signal(),
+              std::optional<sendspin::SourceSignal>(sendspin::SourceSignal::ABSENT));
+}
+
+TEST(SourceCapture, SubMillisecondReadsReachTheAttackAndAStallReleasesTheSignal) {
+    class StallingSource final : public EagerSource {
+    public:
+        int read(uint8_t* data, size_t /*length*/, uint32_t timeout_ms,
+                 int64_t& /*capture_time_us*/) override {
+            if (this->reads_ == 750) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms));
+                return 0;
+            }
+            ++this->reads_;
+            // 750 reads of 32 stereo frames are exactly half a second at 48 kHz.
+            constexpr int bytes = 32 * 2 * 2;
+            std::fill_n(data, bytes, 0x40);
+            return bytes;
+        }
+
+    private:
+        int reads_{0};
+    } source;
+    RecordingWriter recorder;
+    SourceCapture capture(source, STEREO_16, recorder.writer());
+    capture.enable_signal_detection(-50.0);
+
+    const auto wait_for_change = [&capture](uint32_t timeout_ms) {
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (const auto signal = capture.take_signal_change()) {
+                return signal;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return std::optional<sendspin::SourceSignal>{};
+    };
+    ASSERT_EQ(wait_for_change(2000), sendspin::SourceSignal::PRESENT);
+    EXPECT_EQ(wait_for_change(SIGNAL_RELEASE_MS + 2000), sendspin::SourceSignal::ABSENT);
+    EXPECT_EQ(recorder.writes(), 0U);
+}
+
+TEST(SourceCapture, SignalDetectionKeepsCapturingAcrossAStreamStop) {
+    NullAudioSource source(NullSourceSignal::Tone);
+    RecordingWriter recorder;
+    SourceCapture capture(source, STEREO_16, recorder.writer());
+    capture.enable_signal_detection(-50.0);
+
+    capture.on_streaming_started();
+    EXPECT_TRUE(capture.streaming());
+    ASSERT_TRUE(recorder.wait_for(3));
+    capture.on_streaming_stopped();
+    EXPECT_FALSE(capture.streaming());
+    EXPECT_TRUE(capture.sensing());
+
+    // Writes stop at the stream stop, though the thread runs on.
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    const size_t after_stop = recorder.writes();
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    EXPECT_EQ(recorder.writes(), after_stop);
+
+    capture.on_streaming_started();
+    ASSERT_TRUE(recorder.wait_for(after_stop + 1));
 }
 
 TEST(SourceCapture, AnUnclockedDeviceIsHeldNearRealTime) {

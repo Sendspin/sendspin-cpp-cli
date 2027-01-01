@@ -202,6 +202,9 @@ const std::vector<ControlSubcommand>& control_subcommands() {
         {"tui", ControlCommand::Tui, 0, nullptr,
          "Open the terminal UI: what is playing, playback keys, and pairing, attached to the "
          "running player"},
+        {"watch", ControlCommand::Watch, 0, nullptr,
+         "Print status-kv, then again each time something other than the position changes, "
+         "until the player stops or you press Ctrl-C"},
         {"play", ControlCommand::Play, 0, nullptr, "Resume or start playback"},
         {"pause", ControlCommand::Pause, 0, nullptr, "Pause playback"},
         {"stop", ControlCommand::Stop, 0, nullptr, "Stop playback"},
@@ -382,6 +385,7 @@ bool parse_control_request(const std::string& name, const std::vector<std::strin
         case ControlCommand::Status:
         case ControlCommand::StatusKv:
         case ControlCommand::Tui:
+        case ControlCommand::Watch:
         case ControlCommand::Play:
         case ControlCommand::Pause:
         case ControlCommand::Stop:
@@ -444,6 +448,7 @@ std::optional<SendspinControllerCommand> protocol_command(const ControlRequest& 
         case ControlCommand::Status:
         case ControlCommand::StatusKv:
         case ControlCommand::Tui:
+        case ControlCommand::Watch:
         case ControlCommand::PairToken:
         case ControlCommand::Pair:
             return std::nullopt;
@@ -704,7 +709,8 @@ std::string format_status(const StatusSnapshot& snapshot) {
             snapshot.input + " (" + std::to_string(snapshot.input_format.sample_rate) + " Hz / " +
                 std::to_string(static_cast<unsigned>(snapshot.input_format.channels)) + " ch / " +
                 std::to_string(static_cast<unsigned>(snapshot.input_format.bit_depth)) + "-bit), " +
-                (snapshot.input_streaming ? "streaming" : "idle"));
+                (snapshot.input_streaming ? "streaming" : "idle") +
+                (snapshot.input_signal.empty() ? "" : ", signal " + snapshot.input_signal));
     }
 
     return out;

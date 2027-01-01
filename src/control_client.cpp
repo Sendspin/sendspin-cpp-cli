@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/// Subcommand client: connect, send one line, print the reply. Opens nothing else.
+/// Subcommand client: connect, send one line, print the reply -- or, for `watch`, every reply
+/// until the daemon closes. Opens nothing else.
 
 #include "control.h"
 
@@ -209,6 +210,120 @@ bool read_reply(socket_t fd, Clock::time_point deadline, std::string& reply, std
     }
 }
 
+/// Waits up to `timeout_ms` and appends what one read returns.
+/// @param closed Set when the daemon closed the connection.
+bool read_some(socket_t fd, int timeout_ms, std::string& into, bool& closed, std::string& error) {
+    closed = false;
+    const int ready = wait_readable(fd, timeout_ms);
+    if (ready == 0) {
+        return true;
+    }
+    if (ready < 0) {
+        const int reason = socket_error();
+        if (socket_interrupted(reason)) {
+            return true;
+        }
+        error = "cannot read the reply: " + socket_error_text(reason);
+        return false;
+    }
+    char buffer[4096];
+    const long read_bytes = receive_bytes(fd, buffer, sizeof(buffer));
+    if (read_bytes > 0) {
+        into.append(buffer, static_cast<size_t>(read_bytes));
+        return true;
+    }
+    if (read_bytes == 0) {
+        closed = true;
+        return true;
+    }
+    const int reason = socket_error();
+    if (socket_interrupted(reason) || socket_would_block(reason)) {
+        return true;
+    }
+    error = "cannot read the reply: " + socket_error_text(reason);
+    return false;
+}
+
+std::string no_socket_reason(const std::string& absent_reason) {
+    return absent_reason.empty()
+               ? "there is no control socket to talk to: this player was started with "
+                 "--no-control, or --control-socket was not given"
+               : absent_reason;
+}
+
+/// Runs `watch`: the reply within the usual bound, then every block until the daemon closes.
+ControlStatus run_watch(const ControlRequest& request, const std::string& path,
+                        const std::string& absent_reason, std::FILE* out) {
+    if (path.empty()) {
+        std::fprintf(stderr, "error: %s\n", no_socket_reason(absent_reason).c_str());
+        return ControlStatus::NoDaemon;
+    }
+
+    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(ANSWER_TIMEOUT_MS);
+    ControlExchange result;
+    const socket_t fd = connect_to_socket(path, deadline, result);
+    if (fd == INVALID_SOCKET_HANDLE) {
+        std::fprintf(stderr, "error: %s\n", result.reason.c_str());
+        return result.status;
+    }
+
+    std::string error;
+    bool timed_out = false;
+    (void)set_io_timeout(fd, ms_left(deadline));
+    std::string received;
+    bool closed = false;
+    bool ok = write_all(fd, encode_control_request(request) + "\n", error, timed_out);
+    while (ok && !closed && received.find('\n') == std::string::npos) {
+        if (Clock::now() >= deadline) {
+            error = ANSWER_TIMEOUT_REASON;
+            ok = false;
+            break;
+        }
+        ok = read_some(fd, static_cast<int>(ms_left(deadline)), received, closed, error);
+    }
+    if (ok && received.find('\n') == std::string::npos) {
+        error = "the daemon closed the connection without answering";
+        ok = false;
+    }
+
+    std::string first_line;
+    std::string rest;
+    ControlStatus status = ControlStatus::Failed;
+    std::string reason;
+    if (ok) {
+        split_first_line(received, first_line, rest);
+        if (!decode_control_reply(first_line, status, reason)) {
+            error = path + " answered '" + first_line + "', which is not a sendspin-cli reply";
+            ok = false;
+        } else if (status != ControlStatus::Ok) {
+            close_socket(fd);
+            std::fprintf(stderr, "error: %s\n", reason.c_str());
+            return status;
+        }
+    }
+
+    while (ok) {
+        if (!rest.empty()) {
+            std::fwrite(rest.data(), 1, rest.size(), out);
+            // A reader that went away (`watch | head`) ends the watch quietly.
+            if (std::fflush(out) != 0) {
+                close_socket(fd);
+                return ControlStatus::Ok;
+            }
+            rest.clear();
+        }
+        if (closed) {
+            error = "the player closed the connection";
+            break;
+        }
+        ok = read_some(fd, static_cast<int>(ANSWER_TIMEOUT_MS), rest, closed, error);
+    }
+
+    close_socket(fd);
+    std::fprintf(stderr, "error: %s\n", error.c_str());
+    return ControlStatus::Failed;
+}
+
 }  // namespace
 
 ControlExchange exchange_control_request(const ControlRequest& request, const std::string& path,
@@ -221,10 +336,7 @@ ControlExchange exchange_control_request(const ControlRequest& request, const st
     ControlExchange result;
     if (path.empty()) {
         result.status = ControlStatus::NoDaemon;
-        result.reason = absent_reason.empty()
-                            ? "there is no control socket to talk to: this player was started with "
-                              "--no-control, or --control-socket was not given"
-                            : absent_reason;
+        result.reason = no_socket_reason(absent_reason);
         return result;
     }
 
@@ -289,6 +401,13 @@ ControlExchange exchange_control_request(const ControlRequest& request, const st
 
 ControlStatus run_control_subcommand(const ControlRequest& request, const std::string& path,
                                      const std::string& absent_reason, std::FILE* out) {
+    if (request.command == ControlCommand::Watch) {
+#ifndef _WIN32
+        // As in exchange_control_request(): a daemon gone mid-write raises EPIPE, not SIGPIPE.
+        std::signal(SIGPIPE, SIG_IGN);
+#endif
+        return run_watch(request, path, absent_reason, out);
+    }
     const ControlExchange result = exchange_control_request(request, path, absent_reason);
     if (result.status != ControlStatus::Ok) {
         std::fprintf(stderr, "error: %s\n", result.reason.c_str());
