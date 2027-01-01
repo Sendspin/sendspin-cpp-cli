@@ -43,6 +43,7 @@ is also what lets `seek-rel -5000` be an offset rather than a flag cluster.
 |---|---|---|
 | `status` | | what this player and its group are doing — **answered locally** |
 | `status-kv` | | `status` as `key=value` lines, for scripts and the TUI — **answered locally** |
+| `watch` | | `status-kv`, then again each time it changes, until the player stops — **answered locally** |
 | `tui` | | the [terminal remote](Using-the-TUI); it runs in your terminal, not over the socket |
 | `play` | | resume or start playback |
 | `pause` | | pause playback |
@@ -62,8 +63,8 @@ is also what lets `seek-rel -5000` be an offset rather than a flag cluster.
 | `player-mute` | `on\|off` | mute or unmute this player alone — **answered locally** |
 | `delay` | `<0-5000>` | this endpoint's output delay — **answered locally** |
 
-Twelve of those go out to the server as `controller@v1` commands. Seven never leave the host:
-`status` and `status-kv`, formatted from the daemon's own view, `player-vol` and
+Twelve of those go out to the server as `controller@v1` commands. Eight never leave the host:
+`status`, `status-kv` and `watch`, formatted from the daemon's own view, `player-vol` and
 `player-mute`, which set this player's own level, `delay`, which drives this endpoint's own
 player role, `pair`, which is [Pairing a Player](Pairing-a-Player), and `pair-token`, which is
 [Pairing from another system](Advanced-Usage#pairing-from-another-system). `tui` sends
@@ -204,6 +205,26 @@ The rules:
 | `input` | the `--input` device, empty without one |
 | `input_streaming` | `1` while the server has the input stream open |
 
+### Following changes with `watch`
+
+Instead of asking with `status-kv` again and again, a program can run `watch` (or send the line
+`watch` on the control socket) and keep the connection open:
+
+```bash
+sendspin-cli watch
+```
+
+- The reply starts with `ok` and the current `status-kv` block. Every block ends with an empty
+  line.
+- A new block follows each time a value other than `position_ms` changes, for example the
+  group volume set from Music Assistant. `position_ms` moves on its own while a track plays,
+  so it never sends a block by itself; each block still carries the position at that moment.
+- The player looks for changes every 100 ms.
+- A `watch` connection counts towards the 8 control connections a player takes. One that does
+  not read what it is sent is closed once 64 KiB are waiting.
+- `watch` runs until the player closes the connection, then exits with `6`. A player older than
+  `watch` answers with exit status `2`.
+
 ## Finding the socket
 
 The default is `$XDG_RUNTIME_DIR/sendspin-cli-<port>.sock`, mode `0600`, where `<port>` is
@@ -238,7 +259,7 @@ world-writable, and a socket there would let any local user pause your music.
 
 | Status | Means |
 |---|---|
-| `0` | sent, or answered locally (`status`, `status-kv`, `player-vol`, `player-mute`, `delay`, `pair-token`, `pair`) |
+| `0` | sent, or answered locally (`status`, `status-kv`, `player-vol`, `player-mute`, `delay`, `pair-token`, `pair`); `watch` ends with `6` when the player closes the connection |
 | `1` | the command line did not parse (`vol 500`, `delay 5001`) |
 | `2` | the player refused the argument (a `seek` past the server's `seek_max_ms`) |
 | `3` | **nothing is listening on that socket** — no player, or the wrong `--port` |

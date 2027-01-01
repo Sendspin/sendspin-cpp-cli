@@ -50,6 +50,12 @@ inline constexpr size_t MAX_CONTROL_CONNECTIONS = 8;
 /// Time from accept() to a complete request line; never refreshed by reads.
 inline constexpr int64_t CONTROL_IDLE_TIMEOUT_MS = 5000;
 
+/// How often the daemon looks for a change to send to `watch` connections.
+inline constexpr int64_t WATCH_INTERVAL_MS = 100;
+
+/// Output a `watch` connection may leave unread before the daemon drops it, in bytes.
+inline constexpr size_t MAX_WATCH_BACKLOG_BYTES = 64 * 1024;
+
 /// Spec bound for output delay; sendspin-cpp silently clamps past it, so refuse at parse time.
 inline constexpr uint16_t MAX_OUTPUT_DELAY_MS = 5000;
 
@@ -77,6 +83,9 @@ enum class ControlCommand : uint8_t {
     StatusKv,  ///< answered locally: `status` as key=value lines for programs
 
     Tui,  ///< runs in the terminal; the daemon refuses it
+
+    /// Answered locally: `status-kv`, then again on every change, on a connection kept open.
+    Watch,
 
     /// Answered locally: this endpoint's own output delay.
     /// Keep last: EveryCommandInTheEnumHasARow walks the enum up to here.
@@ -331,6 +340,9 @@ public:
 
     /// @param line One request line, without its newline, not yet parsed.
     virtual std::string handle_control_request(const std::string& line) = 0;
+
+    /// The `status-kv` payload; `watch` connections get it again whenever it changes.
+    virtual std::string watch_status() = 0;
 };
 
 /// The daemon's control socket, pumped by the main loop; unlinked on destruction.
@@ -347,8 +359,9 @@ public:
     /// Must be called after daemonize().
     ControlSocketStatus open(const std::string& path, std::string& error);
 
-    /// Accepts and answers what is waiting, without blocking.
-    /// @param now_ms Monotonic milliseconds, for the idle deadline.
+    /// Accepts and answers what is waiting, and sends `watch` connections what changed, without
+    /// blocking.
+    /// @param now_ms Monotonic milliseconds, for the idle deadline and the watch interval.
     void poll(int64_t now_ms, ControlHandler& handler);
 
     /// Unlinks the socket and drops every connection. Idempotent.
@@ -376,7 +389,8 @@ struct ControlExchange {
 ControlExchange exchange_control_request(const ControlRequest& request, const std::string& path,
                                          const std::string& absent_reason);
 
-/// Runs one subcommand against the daemon's socket and prints the reply.
+/// Runs one subcommand against the daemon's socket and prints the reply; `watch` prints until
+/// the daemon closes the connection.
 /// @param absent_reason Why `path` is empty, when it is.
 /// @return The status to exit with.
 ControlStatus run_control_subcommand(const ControlRequest& request, const std::string& path,

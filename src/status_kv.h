@@ -72,6 +72,10 @@ struct PlayerView {
 /// value becomes a space; an unknown or absent value is empty.
 std::string format_status_kv(const StatusSnapshot& snapshot);
 
+/// The payload without its `position_ms` line, which moves on its own while a track plays: what
+/// `watch` compares to decide whether something changed.
+std::string status_kv_without_position(const std::string& payload);
+
 /// Unknown keys are ignored; missing keys keep their defaults.
 /// @return false only when `version` is missing or not 1.
 bool parse_status_kv(const std::string& payload, PlayerView& out);

@@ -244,6 +244,7 @@ The same binary drives a running player on its own host:
 ```bash
 sendspin-cli status
 sendspin-cli status-kv   # the same as key=value lines, for scripts
+sendspin-cli watch       # status-kv again on every change, until stopped
 sendspin-cli tui         # a terminal remote: now playing, keys, pairing codes
 sendspin-cli pause
 sendspin-cli vol 40
