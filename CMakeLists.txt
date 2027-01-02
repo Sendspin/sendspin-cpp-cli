@@ -564,6 +564,10 @@ if(SENDSPIN_CLI_BUILD_TESTS)
         tests/tui_model_test.cpp
     )
     target_link_libraries(sendspin-cli-tests PRIVATE sendspin-cli-core GTest::gtest_main)
+    if(SENDSPIN_CLI_PIPEWIRE_ENABLED)
+        set_source_files_properties(tests/pipewire_sink_test.cpp PROPERTIES
+            INCLUDE_DIRECTORIES "${sendspin_SOURCE_DIR}/src")
+    endif()
     target_compile_options(sendspin-cli-tests PRIVATE ${SENDSPIN_CLI_WARNING_FLAGS})
     gtest_discover_tests(sendspin-cli-tests)
 
