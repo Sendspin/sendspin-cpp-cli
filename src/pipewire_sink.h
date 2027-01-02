@@ -74,8 +74,7 @@ struct PipeWireDriver {
     uint32_t id{PW_ID_ANY};
     uint32_t rate{0};
     spa_latency_info latency{};
-    spa_process_latency_info process{};
-    bool process_known{false};
+    bool zero_process_latency{false};
     bool usb{false};
     spa_io_clock clock{};
 

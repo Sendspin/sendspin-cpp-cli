@@ -186,8 +186,6 @@ TEST_F(PipeWirePresentation, PrimingNeverStrandsShortWritesOrCarriesFramesAcross
 }
 
 TEST_F(PipeWirePresentation, WarmUsesGraphAgeAndOnlyRealFramesWithExtraPathLatency) {
-    driver.process.rate = 48;
-    driver.latency.min_rate = driver.latency.max_rate = 560;
     time.delay += 48;
     time.queued = 240;
     time.buffered = 24;
@@ -197,6 +195,47 @@ TEST_F(PipeWirePresentation, WarmUsesGraphAgeAndOnlyRealFramesWithExtraPathLaten
     driver.clock.nsec = time.now;
     driver.clock.delay -= 480;
     EXPECT_EQ(timing.finish_us(time, 48000, 120, 1000000, time.now + 250000, driver), 1030750);
+}
+
+TEST_F(PipeWirePresentation, ConfiguredLatencyCountsOnceWithEitherDriverClockConvention) {
+    for (const auto process :
+         {spa_process_latency_info{0.75F, 0, 0}, spa_process_latency_info{0, 768, 0},
+          spa_process_latency_info{0, 0, 16000000}}) {
+        auto peer = driver;
+        uint8_t storage[256];
+        spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
+        peer.param(SPA_PARAM_ProcessLatency,
+                   spa_process_latency_build(&builder, SPA_PARAM_ProcessLatency, &process));
+        spa_process_latency_info_add(&process, &peer.latency);
+        time.delay = 1536 + 768;
+        time.queued = 240;
+        time.buffered = 24;
+        for (int live : {1536, 1536 + 768}) {
+            peer.clock.delay = live;
+            EXPECT_EQ(timing.finish_us(time, 48000, 120, 1000000, time.now + 250000, peer),
+                      1056000);
+        }
+    }
+}
+
+TEST_F(PipeWirePresentation, CalibrationChangeDiscardsLiveDelayHistory) {
+    const auto report = [&](int64_t ns, int64_t live) {
+        uint8_t storage[256];
+        spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
+        const spa_process_latency_info process{0, 0, ns};
+        driver.param(SPA_PARAM_ProcessLatency,
+                     spa_process_latency_build(&builder, SPA_PARAM_ProcessLatency, &process));
+        time.ticks += 1024;
+        time.now += 21333333;
+        time.delay = 1536 + ns * 48000 / 1000000000;
+        driver.clock.nsec = time.now;
+        driver.clock.delay = live;
+        return timing.finish_us(time, 48000, 384, 1000000, time.now, driver);
+    };
+    EXPECT_EQ(report(0, 1056), 1030000);
+    // ProcessLatency and port latency notifications can arrive separately.
+    EXPECT_EQ(report(16000000, 2304), 1056000);
+    EXPECT_EQ(report(0, 1536), 1040000);
 }
 
 TEST_F(PipeWirePresentation, RejectsBatchSpikesButTracksSustainedQueueChanges) {

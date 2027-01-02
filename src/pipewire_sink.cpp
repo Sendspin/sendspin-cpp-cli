@@ -348,7 +348,10 @@ void PipeWireDriver::param(uint32_t key, const spa_pod* pod) {
             latency = value;
         }
     } else if (key == SPA_PARAM_ProcessLatency) {
-        process_known = pod && spa_process_latency_parse(pod, &process) >= 0;
+        spa_process_latency_info process{};
+        // Some ALSA drivers include ProcessLatency in both the live clock and the graph delay.
+        zero_process_latency = pod && spa_process_latency_parse(pod, &process) >= 0 &&
+                               process.quantum == 0 && process.rate == 0 && process.ns == 0;
     }
 }
 
@@ -372,11 +375,11 @@ int64_t PipeWireDriver::nominal_frames(const pw_time& time, uint32_t stream_rate
         return 0;
     }
 
-    // ALSA targets one quantum plus headroom; retain process and other path offsets.
-    const int64_t headroom = static_cast<int64_t>(latency.min_rate) - process.rate;
-    if (!process_known || latency.min_quantum != 1 + process.quantum ||
-        latency.min_quantum != latency.max_quantum || latency.min_rate != latency.max_rate ||
-        latency.min_ns != latency.max_ns || headroom < 0 || headroom > rate) {
+    // ALSA targets one quantum plus headroom.
+    const int64_t headroom = latency.min_rate;
+    if (!zero_process_latency || latency.min_quantum != 1 || latency.max_quantum != 1 ||
+        latency.min_rate != latency.max_rate || latency.min_ns != 0 || latency.max_ns != 0 ||
+        headroom < 0 || headroom > rate) {
         return 0;
     }
     return static_cast<int64_t>(clock.duration) + headroom;
