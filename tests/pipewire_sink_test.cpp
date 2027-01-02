@@ -18,6 +18,8 @@
 
 #include "pipewire_sink.h"
 
+#include "sink_clock.h"
+
 #include <gtest/gtest.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/param/latency-utils.h>
@@ -41,6 +43,9 @@ protected:
         time.delay = 1536;
         time.now = 9000000000;
         driver.id = 81;
+        const spa_dict_item bus{PW_KEY_DEVICE_BUS, "usb"};
+        const spa_dict props = SPA_DICT_INIT(&bus, 1);
+        driver.properties(&props);
         uint8_t storage[1024];
         spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
         spa_audio_info_raw format{};
@@ -79,11 +84,105 @@ TEST_F(PipeWirePresentation, ColdQueueGrowthCancelsGraphRampWithoutHidingRealDri
             const auto entered = (time.now - 8000000000) / 1000 + 200;
             const auto finish =
                 timing.finish_us(time, 48000, 1024, entered, time.now + 200000, driver);
-            if (i != 0) {
-                ASSERT_NEAR(finish, 1000000 + actual / 1000 + 2048e6 / 48000, i < 74 ? 420 : 2);
-            }
+            ASSERT_NEAR(finish, 1000000 + actual / 1000 + 2048e6 / 48000, i < 74 ? 420 : 2);
         }
     }
+}
+
+TEST_F(PipeWirePresentation, StableShortQueueHasNoStepAtStartupOrRestart) {
+    driver.clock.delay = 1280;
+    for (int i = 0; i < 6; ++i) {
+        if (i == 3) {
+            driver.clock.id = ++driver.id;
+        }
+        time.ticks += 1024;
+        time.now += 21333333;
+        driver.clock.nsec = time.now;
+        EXPECT_EQ(timing.finish_us(time, 48000, 1024, 1000000, time.now, driver), 1048000);
+    }
+}
+
+TEST_F(PipeWirePresentation, FireWireAndUnknownBusesKeepFixedHardwareLatency) {
+    const spa_dict_item bus{PW_KEY_DEVICE_BUS, "firewire"};
+    const spa_dict props = SPA_DICT_INIT(&bus, 1);
+    driver.latency.min_rate = driver.latency.max_rate = 512 + 4096;
+    time.delay += 4096;
+    driver.properties(&props);
+    EXPECT_EQ(timing.finish_us(time, 48000, 128, 1000000, time.now, driver), 1120000);
+    driver.properties(nullptr);
+    EXPECT_EQ(timing.finish_us(time, 48000, 128, 1000000, time.now, driver), 1120000);
+}
+
+TEST_F(PipeWirePresentation, PrimingPreservesOpeningWithShortFirstCycleOrLateDiscovery) {
+    for (const bool late_peer : {false, true}) {
+        for (const int64_t settled : {1280, 1536}) {
+            PipeWireStartup startup;
+            PipeWireTiming feedback;
+            sendspin::SinkClock sink;
+            int64_t opening_us = 0;
+            uint32_t reported = 0;
+            for (int i = 0; i < 20; ++i) {
+                auto peer = driver;
+                if (late_peer && i == 0) {
+                    peer.id = PW_ID_ANY;
+                    peer.usb = false;
+                }
+                const auto elapsed = std::llround(i * 1024e6 / 48000);
+                time.ticks = i * 1024;
+                time.now = 9000000000 + elapsed * 1000;
+                peer.clock.nsec = time.now;
+                peer.clock.delay = i == 0 ? 1280 : settled;
+                sink.add_written(1024, 48000);
+                const auto frames = startup.report_frames(1024, true, 48000, peer);
+                const auto finish = feedback.finish_us(time, 48000, 1024, 1000000 + elapsed,
+                                                       time.now, peer, frames == 0);
+                if (frames == 0) {
+                    ASSERT_EQ(i, 0);
+                    continue;
+                }
+                reported += frames;
+                EXPECT_EQ(sink.report(finish, 0), i == 1);
+                const auto remaining = std::llround((20 - i - 1) * 1024e6 / 48000);
+                if (i == 1) {
+                    opening_us = sink.playtime_us() + remaining;
+                }
+                EXPECT_NEAR(sink.playtime_us() + remaining, opening_us, 2);
+            }
+            EXPECT_EQ(reported, 20U * 1024);
+            EXPECT_NEAR(opening_us, 1000000 + (20 * 1024 + settled) * 1e6 / 48000, 2);
+        }
+    }
+}
+
+TEST_F(PipeWirePresentation, PrimingRejectsTwoBatchSpikesBeforeFirstStableReport) {
+    PipeWireStartup startup;
+    for (int delay : {1536, 1792, 1760, 1536}) {
+        time.ticks += 1024;
+        time.now += 21333333;
+        driver.clock.nsec = time.now;
+        driver.clock.delay = delay;
+        const auto frames = startup.report_frames(1024, true, 48000, driver);
+        const auto finish =
+            timing.finish_us(time, 48000, 1024, 1000000, time.now, driver, frames == 0);
+        if (frames != 0) {
+            EXPECT_EQ(finish, 1053333);
+        }
+    }
+}
+
+TEST_F(PipeWirePresentation, PrimingNeverStrandsShortWritesOrCarriesFramesAcrossClear) {
+    PipeWireStartup startup;
+    EXPECT_EQ(startup.report_frames(128, false, 48000, driver), 128U);
+    startup.clear();
+    EXPECT_EQ(startup.report_frames(1024, true, 48000, driver), 0U);
+    startup.clear();
+    EXPECT_EQ(startup.report_frames(1024, true, 48000, driver), 0U);
+    EXPECT_EQ(startup.report_frames(176, false, 48000, driver), 1200U);
+    startup.clear();
+    EXPECT_EQ(startup.report_frames(1024, true, 44100, driver), 1024U);
+    startup.clear();
+    driver.usb = false;
+    EXPECT_EQ(startup.report_frames(1024, true, 48000, driver), 1024U);
 }
 
 TEST_F(PipeWirePresentation, WarmUsesGraphAgeAndOnlyRealFramesWithExtraPathLatency) {

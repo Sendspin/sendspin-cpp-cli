@@ -76,8 +76,10 @@ struct PipeWireDriver {
     spa_latency_info latency{};
     spa_process_latency_info process{};
     bool process_known{false};
+    bool usb{false};
     spa_io_clock clock{};
 
+    void properties(const spa_dict* props);
     void param(uint32_t key, const spa_pod* pod);
     int64_t nominal_frames(const pw_time& time, uint32_t stream_rate, int64_t monotonic_ns) const;
 };
@@ -86,7 +88,7 @@ class PipeWireTiming {
 public:
     /// Client time of the last real frame, excluding zero-fill and previously discarded frames.
     int64_t finish_us(const pw_time& time, uint32_t rate, size_t real_frames, int64_t entered_us,
-                      int64_t monotonic_ns, const PipeWireDriver& driver);
+                      int64_t monotonic_ns, const PipeWireDriver& driver, bool priming = false);
 
 private:
     uint32_t driver_id_{PW_ID_ANY};
@@ -96,6 +98,20 @@ private:
     int64_t nominal_{0};
     int64_t previous_{0};
     int64_t older_{0};
+};
+
+class PipeWireStartup {
+public:
+    /// Coalesce the first two reports only when the next buffer already has audio.
+    uint32_t report_frames(uint32_t frames, bool more_queued, uint32_t rate,
+                           const PipeWireDriver& driver);
+    void clear() {
+        first_.store(true);
+    }
+
+private:
+    std::atomic<bool> first_{true};
+    uint32_t pending_{0};  // Process thread only.
 };
 
 class PipeWireRoute;

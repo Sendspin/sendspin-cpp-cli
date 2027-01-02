@@ -48,7 +48,7 @@ pair split on the first colon (`coreaudio:2`, `portaudio:2`, `pulse:<sink>`,
 `pipewire:<node>`), or an ALSA PCM name such as `hw:1,0`, `plughw:1,0`, or `default`. `plughw:` lets ALSA convert
 rate and format for a device that refuses the stream as it arrives.
 
-On a direct PipeWire connection to an ALSA playback device at the stream rate, the player uses the device's live queue delay when available. This accounts for queue growth as a suspended device wakes up. Other routes keep PipeWire's reported path delay. A fixed timing difference between devices can still remain.
+On a direct PipeWire connection to a USB ALSA playback device at the stream rate, the player uses the device's live queue delay when available. This accounts for queue growth as a suspended device wakes up. Other routes keep PipeWire's reported path delay. A fixed timing difference between devices can still remain.
 
 A PortAudio name listed under several host APIs, as every device is on Windows, is refused
 on its own; put `-l`'s host API column in front of it, e.g.

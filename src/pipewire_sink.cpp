@@ -19,6 +19,7 @@
 #include "pcm_volume.h"
 
 #include <sendspin/client.h>
+#include <sendspin/config.h>
 
 #include <pipewire/extensions/metadata.h>
 #include <spa/param/audio/format-utils.h>
@@ -330,6 +331,11 @@ bool pipewire_list_nodes(std::initializer_list<const char*> media_classes,
     return true;
 }
 
+void PipeWireDriver::properties(const spa_dict* props) {
+    const char* bus = props ? spa_dict_lookup(props, PW_KEY_DEVICE_BUS) : nullptr;
+    usb = bus && std::strcmp(bus, "usb") == 0;
+}
+
 void PipeWireDriver::param(uint32_t key, const spa_pod* pod) {
     if (key == SPA_PARAM_Format) {
         spa_audio_info_raw format{};
@@ -348,7 +354,8 @@ void PipeWireDriver::param(uint32_t key, const spa_pod* pod) {
 
 int64_t PipeWireDriver::nominal_frames(const pw_time& time, uint32_t stream_rate,
                                        int64_t monotonic_ns) const {
-    if (id == PW_ID_ANY || clock.id != id || clock.flags != 0 ||
+    // Other buses can include fixed hardware latency in min_rate (a full buffer on FireWire).
+    if (!usb || id == PW_ID_ANY || clock.id != id || clock.flags != 0 ||
         !std::string_view(clock.name, sizeof(clock.name)).starts_with("api.alsa.p-")) {
         return 0;
     }
@@ -418,17 +425,21 @@ public:
     void clear() {
         lock();
         timing_ = {};
+        startup_.clear();
         busy_.clear();
     }
 
-    int64_t finish_us(const pw_time& time, uint32_t rate, size_t frames, int64_t entered_us,
-                      int64_t monotonic_ns) {
+    uint32_t report(const pw_time& time, uint32_t rate, uint32_t frames, int64_t entered_us,
+                    int64_t monotonic_ns, bool more_queued, int64_t& finish_us) {
         if (busy_.test_and_set()) {
-            return PipeWireTiming{}.finish_us(time, rate, frames, entered_us, monotonic_ns, {});
+            finish_us =
+                PipeWireTiming{}.finish_us(time, rate, frames, entered_us, monotonic_ns, {});
+            return startup_.report_frames(frames, false, rate, {});
         }
         driver_.clock = position_ ? position_->clock : spa_io_clock{};
-        const auto result =
-            timing_.finish_us(time, rate, frames, entered_us, monotonic_ns, driver_);
+        const auto result = startup_.report_frames(frames, more_queued, rate, driver_);
+        finish_us =
+            timing_.finish_us(time, rate, frames, entered_us, monotonic_ns, driver_, result == 0);
         busy_.clear();
         return result;
     }
@@ -499,6 +510,7 @@ private:
             static constexpr pw_node_events events = [] {
                 pw_node_events e{};
                 e.version = PW_VERSION_NODE_EVENTS;
+                e.info = info;
                 e.param = param;
                 return e;
             }();
@@ -508,18 +520,31 @@ private:
         }
     }
 
+    static void info(void* data, const pw_node_info* node) {
+        if (node->change_mask & PW_NODE_CHANGE_MASK_PROPS) {
+            auto& self = *static_cast<PipeWireRoute*>(data);
+            self.peer_.properties(node->props);
+            self.publish();
+        }
+    }
+
     static void param(void* data, int, uint32_t id, uint32_t, uint32_t, const spa_pod* pod) {
         auto& self = *static_cast<PipeWireRoute*>(data);
         self.peer_.param(id, pod);
-        self.lock();
-        self.driver_ = self.peer_;
-        self.busy_.clear();
+        self.publish();
+    }
+
+    void publish() {
+        lock();
+        driver_ = peer_;
+        busy_.clear();
     }
 
     std::atomic_flag busy_{};
     const spa_io_position* position_{nullptr};
     PipeWireDriver driver_{};
     PipeWireTiming timing_{};
+    PipeWireStartup startup_{};
     pw_registry* registry_{nullptr};
     pw_node* node_{nullptr};
     spa_hook registry_hook_{};
@@ -532,16 +557,17 @@ private:
 
 int64_t PipeWireTiming::finish_us(const pw_time& time, uint32_t rate, size_t real_frames,
                                   int64_t entered_us, int64_t monotonic_ns,
-                                  const PipeWireDriver& driver) {
+                                  const PipeWireDriver& driver, bool priming) {
     const double rate_s = static_cast<double>(time.rate.num) / static_cast<double>(time.rate.denom);
     double ahead_s = static_cast<double>(time.delay) * rate_s;
     const auto nominal = driver.nominal_frames(time, rate, monotonic_ns);
-    if (nominal > 0) {
+    // Retain the priming cycle to reject batch spikes, unless it was itself short.
+    if (nominal > 0 && (!priming || driver.clock.delay >= nominal)) {
         const auto& clock = driver.clock;
         const bool continuous = driver_id_ == driver.id && rate_ == rate && nominal_ == nominal &&
                                 quantum_ == clock.duration && next_tick_ == time.ticks;
         // Batch devices advance the hardware pointer in steps, briefly overstating the queue.
-        const auto live = continuous ? std::min({clock.delay, previous_, older_}) : nominal;
+        const auto live = continuous ? std::min({clock.delay, previous_, older_}) : clock.delay;
         older_ = continuous ? previous_ : clock.delay;
         previous_ = clock.delay;
         driver_id_ = driver.id;
@@ -558,6 +584,26 @@ int64_t PipeWireTiming::finish_us(const pw_time& time, uint32_t rate, size_t rea
                    static_cast<double>(rate);
     }
     return entered_us + static_cast<int64_t>(ahead_s * 1e6);
+}
+
+uint32_t PipeWireStartup::report_frames(uint32_t frames, bool more_queued, uint32_t rate,
+                                        const PipeWireDriver& driver) {
+    if (first_.load() && first_.exchange(false)) {
+        pending_ = 0;
+        const auto& clock = driver.clock;
+        const auto priming =
+            uint64_t{rate} * sendspin::PlayerRoleConfig::INITIAL_SYNC_PRIMING_MS / 1000;
+        // The first ALSA cycle can predate both the settled queue and peer discovery.
+        if (more_queued && (driver.usb || driver.id == PW_ID_ANY) && clock.rate.num == 1 &&
+            clock.rate.denom == rate && clock.duration > 0 && clock.duration <= priming &&
+            std::string_view(clock.name, sizeof(clock.name)).starts_with("api.alsa.p-")) {
+            pending_ = frames;
+            return 0;
+        }
+    }
+    const auto total = frames_with_gap(pending_, frames);
+    pending_ = 0;
+    return total;
 }
 
 size_t pipewire_ring_frames(uint32_t rate, uint32_t buffer_ms) {
@@ -975,15 +1021,16 @@ void PipeWireSink::stream_process_cb(void* userdata) {
     // Read before queueing: `delay` is when this buffer's first frame will play.
     pw_time time{};
     int64_t finish_us = 0;
-    bool have_timing = false;
-    uint32_t gap_frames = 0;
+    uint32_t report_frames = 0;
     if (real_bytes > 0 && self->on_frames_played &&
         pw_stream_get_time_n(self->stream_, &time, sizeof(time)) == 0 && time.rate.denom != 0) {
-        finish_us = self->route_->finish_us(time, self->rate_, real_bytes / stride, entered_us,
-                                            monotonic_ns);
-        have_timing = true;
-        // Only here, so a cycle the graph gave no timing for leaves the gap for the next one.
-        gap_frames = self->gap_handoff_.take();
+        const auto real_frames = static_cast<uint32_t>(real_bytes / stride);
+        report_frames =
+            self->route_->report(time, self->rate_, real_frames, entered_us, monotonic_ns,
+                                 self->ring_.available() >= stride, finish_us);
+        if (report_frames != 0) {
+            report_frames = frames_with_gap(self->gap_handoff_.take(), report_frames);
+        }
     }
 
     data.chunk->offset = 0;
@@ -1000,8 +1047,8 @@ void PipeWireSink::stream_process_cb(void* userdata) {
 
     // The gap rides on this report rather than its own: the player sums the frames of reports it
     // has not read yet but keeps only the last timestamp.
-    if (have_timing) {
-        self->on_frames_played(frames_with_gap(gap_frames, real_bytes / stride), finish_us);
+    if (report_frames != 0) {
+        self->on_frames_played(report_frames, finish_us);
     }
 }
 
