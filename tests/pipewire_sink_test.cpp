@@ -219,7 +219,7 @@ TEST_F(PipeWirePresentation, ConfiguredLatencyCountsOnceWithEitherDriverClockCon
 }
 
 TEST_F(PipeWirePresentation, CalibrationChangeDiscardsLiveDelayHistory) {
-    const auto report = [&](int64_t ns, int64_t live) {
+    const auto report = [&](decltype(spa_process_latency_info::ns) ns, int64_t live) {
         uint8_t storage[256];
         spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
         const spa_process_latency_info process{0, 0, ns};
