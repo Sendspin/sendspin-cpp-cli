@@ -22,6 +22,8 @@
 #include "sink_recovery.h"
 
 #include <pipewire/pipewire.h>
+#include <spa/node/io.h>
+#include <spa/param/latency-utils.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -29,6 +31,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -65,6 +68,37 @@ struct PipeWireQuantumFit {
 
 /// Measures the ring against the graph's quantum; a zero `quantum` or `rate` reports no fault.
 PipeWireQuantumFit pipewire_quantum_fit(size_t ring_frames, uint32_t quantum, uint32_t rate);
+
+/// One direct playback peer and the graph clock sampled by process().
+struct PipeWireDriver {
+    uint32_t id{PW_ID_ANY};
+    uint32_t rate{0};
+    spa_latency_info latency{};
+    spa_process_latency_info process{};
+    bool process_known{false};
+    spa_io_clock clock{};
+
+    void param(uint32_t key, const spa_pod* pod);
+    int64_t nominal_frames(const pw_time& time, uint32_t stream_rate, int64_t monotonic_ns) const;
+};
+
+class PipeWireTiming {
+public:
+    /// Client time of the last real frame, excluding zero-fill and previously discarded frames.
+    int64_t finish_us(const pw_time& time, uint32_t rate, size_t real_frames, int64_t entered_us,
+                      int64_t monotonic_ns, const PipeWireDriver& driver);
+
+private:
+    uint32_t driver_id_{PW_ID_ANY};
+    uint32_t rate_{0};
+    uint64_t quantum_{0};
+    uint64_t next_tick_{0};
+    int64_t nominal_{0};
+    int64_t previous_{0};
+    int64_t older_{0};
+};
+
+class PipeWireRoute;
 
 /// Holds one reference-counted pw_init()/pw_deinit() pair.
 /// Construct and destroy on the main loop thread only.
@@ -193,6 +227,7 @@ private:
 
     pw_thread_loop* loop_{nullptr};
     pw_stream* stream_{nullptr};
+    std::unique_ptr<PipeWireRoute> route_;
 
     uint32_t rate_{0};
     uint8_t channels_{0};

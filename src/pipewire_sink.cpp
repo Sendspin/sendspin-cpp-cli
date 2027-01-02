@@ -36,6 +36,8 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <vector>
 
 namespace sendspin_cli {
@@ -328,6 +330,236 @@ bool pipewire_list_nodes(std::initializer_list<const char*> media_classes,
     return true;
 }
 
+void PipeWireDriver::param(uint32_t key, const spa_pod* pod) {
+    if (key == SPA_PARAM_Format) {
+        spa_audio_info_raw format{};
+        rate = pod && spa_format_audio_raw_parse(pod, &format) >= 0 ? format.rate : 0;
+    } else if (key == SPA_PARAM_Latency) {
+        spa_latency_info value{};
+        if (!pod || spa_latency_parse(pod, &value) < 0) {
+            latency = {};
+        } else if (value.direction == SPA_DIRECTION_INPUT) {
+            latency = value;
+        }
+    } else if (key == SPA_PARAM_ProcessLatency) {
+        process_known = pod && spa_process_latency_parse(pod, &process) >= 0;
+    }
+}
+
+int64_t PipeWireDriver::nominal_frames(const pw_time& time, uint32_t stream_rate,
+                                       int64_t monotonic_ns) const {
+    if (id == PW_ID_ANY || clock.id != id || clock.flags != 0 ||
+        !std::string_view(clock.name, sizeof(clock.name)).starts_with("api.alsa.p-")) {
+        return 0;
+    }
+    if (rate == 0 || rate != stream_rate || time.rate.num != 1 || time.rate.denom != rate ||
+        clock.rate.num != 1 || clock.rate.denom != rate) {
+        return 0;
+    }
+    if (time.now <= 0 || clock.nsec != static_cast<uint64_t>(time.now) || monotonic_ns < time.now ||
+        clock.duration == 0 || clock.duration > rate || clock.delay <= 0 || clock.delay > rate) {
+        return 0;
+    }
+    const double age_s = static_cast<double>(monotonic_ns - time.now) / 1e9;
+    if (age_s * rate >= clock.duration) {
+        return 0;
+    }
+
+    // ALSA targets one quantum plus headroom; retain process and other path offsets.
+    const int64_t headroom = static_cast<int64_t>(latency.min_rate) - process.rate;
+    if (!process_known || latency.min_quantum != 1 + process.quantum ||
+        latency.min_quantum != latency.max_quantum || latency.min_rate != latency.max_rate ||
+        latency.min_ns != latency.max_ns || headroom < 0 || headroom > rate) {
+        return 0;
+    }
+    return static_cast<int64_t>(clock.duration) + headroom;
+}
+
+class PipeWireRoute {
+public:
+    void watch(pw_stream* stream) {
+        if (registry_ || closing_) {
+            return;
+        }
+        stream_id_ = pw_stream_get_node_id(stream);
+        if (stream_id_ == PW_ID_ANY) {
+            return;
+        }
+        registry_ = pw_core_get_registry(pw_stream_get_core(stream), PW_VERSION_REGISTRY, 0);
+        if (registry_) {
+            static constexpr pw_registry_events events = [] {
+                pw_registry_events e{};
+                e.version = PW_VERSION_REGISTRY_EVENTS;
+                e.global = global;
+                e.global_remove = removed;
+                return e;
+            }();
+            pw_registry_add_listener(registry_, &registry_hook_, &events, this);
+        }
+    }
+
+    void disconnect() {
+        closing_ = true;
+        unbind();
+        if (registry_) {
+            pw_proxy_destroy(reinterpret_cast<pw_proxy*>(registry_));
+            registry_ = nullptr;
+        }
+    }
+
+    void position(void* area, uint32_t size) {
+        // PipeWire may unmap the previous area as soon as io_changed returns.
+        lock();
+        position_ = size >= sizeof(spa_io_position) ? static_cast<spa_io_position*>(area) : nullptr;
+        timing_ = {};
+        busy_.clear();
+    }
+
+    void clear() {
+        lock();
+        timing_ = {};
+        busy_.clear();
+    }
+
+    int64_t finish_us(const pw_time& time, uint32_t rate, size_t frames, int64_t entered_us,
+                      int64_t monotonic_ns) {
+        if (busy_.test_and_set()) {
+            return PipeWireTiming{}.finish_us(time, rate, frames, entered_us, monotonic_ns, {});
+        }
+        driver_.clock = position_ ? position_->clock : spa_io_clock{};
+        const auto result =
+            timing_.finish_us(time, rate, frames, entered_us, monotonic_ns, driver_);
+        busy_.clear();
+        return result;
+    }
+
+private:
+    void lock() {
+        // Only the main loop waits; process() falls back to the stream time.
+        while (busy_.test_and_set()) {
+            std::this_thread::yield();
+        }
+    }
+
+    static void global(void* data, uint32_t id, uint32_t, const char* type, uint32_t,
+                       const spa_dict* props) {
+        auto& self = *static_cast<PipeWireRoute*>(data);
+        if (!props || std::strcmp(type, PW_TYPE_INTERFACE_Link) != 0) {
+            return;
+        }
+        const char* from = spa_dict_lookup(props, PW_KEY_LINK_OUTPUT_NODE);
+        const char* to = spa_dict_lookup(props, PW_KEY_LINK_INPUT_NODE);
+        if (from && to && std::strtoul(from, nullptr, 10) == self.stream_id_) {
+            self.links_.emplace_back(id, std::strtoul(to, nullptr, 10));
+            self.update();
+        }
+    }
+
+    static void removed(void* data, uint32_t id) {
+        auto& self = *static_cast<PipeWireRoute*>(data);
+        if (std::erase_if(self.links_, [id](const auto& link) {
+                return link.first == id || link.second == id;
+            })) {
+            self.update();
+        }
+    }
+
+    void unbind() {
+        lock();
+        driver_ = {};
+        timing_ = {};
+        busy_.clear();
+        if (node_) {
+            pw_proxy_destroy(reinterpret_cast<pw_proxy*>(node_));
+            node_ = nullptr;
+        }
+        peer_ = {};
+    }
+
+    void update() {
+        // A requested target need not be the actual peer, and links can fan out.
+        uint32_t peer = links_.empty() ? PW_ID_ANY : links_.front().second;
+        for (const auto& link : links_) {
+            if (link.second != peer) {
+                peer = PW_ID_ANY;
+                break;
+            }
+        }
+        if (peer == peer_.id) {
+            return;
+        }
+        unbind();
+        if (peer == PW_ID_ANY) {
+            return;
+        }
+        node_ = static_cast<pw_node*>(
+            pw_registry_bind(registry_, peer, PW_TYPE_INTERFACE_Node, PW_VERSION_NODE, 0));
+        if (node_) {
+            peer_.id = peer;
+            static constexpr pw_node_events events = [] {
+                pw_node_events e{};
+                e.version = PW_VERSION_NODE_EVENTS;
+                e.param = param;
+                return e;
+            }();
+            pw_node_add_listener(node_, &node_hook_, &events, this);
+            uint32_t ids[]{SPA_PARAM_Format, SPA_PARAM_Latency, SPA_PARAM_ProcessLatency};
+            pw_node_subscribe_params(node_, ids, 3);
+        }
+    }
+
+    static void param(void* data, int, uint32_t id, uint32_t, uint32_t, const spa_pod* pod) {
+        auto& self = *static_cast<PipeWireRoute*>(data);
+        self.peer_.param(id, pod);
+        self.lock();
+        self.driver_ = self.peer_;
+        self.busy_.clear();
+    }
+
+    std::atomic_flag busy_{};
+    const spa_io_position* position_{nullptr};
+    PipeWireDriver driver_{};
+    PipeWireTiming timing_{};
+    pw_registry* registry_{nullptr};
+    pw_node* node_{nullptr};
+    spa_hook registry_hook_{};
+    spa_hook node_hook_{};
+    std::vector<std::pair<uint32_t, uint32_t>> links_;
+    uint32_t stream_id_{PW_ID_ANY};
+    PipeWireDriver peer_{};
+    bool closing_{false};
+};
+
+int64_t PipeWireTiming::finish_us(const pw_time& time, uint32_t rate, size_t real_frames,
+                                  int64_t entered_us, int64_t monotonic_ns,
+                                  const PipeWireDriver& driver) {
+    const double rate_s = static_cast<double>(time.rate.num) / static_cast<double>(time.rate.denom);
+    double ahead_s = static_cast<double>(time.delay) * rate_s;
+    const auto nominal = driver.nominal_frames(time, rate, monotonic_ns);
+    if (nominal > 0) {
+        const auto& clock = driver.clock;
+        const bool continuous = driver_id_ == driver.id && rate_ == rate && nominal_ == nominal &&
+                                quantum_ == clock.duration && next_tick_ == time.ticks;
+        // Batch devices advance the hardware pointer in steps, briefly overstating the queue.
+        const auto live = continuous ? std::min({clock.delay, previous_, older_}) : nominal;
+        older_ = continuous ? previous_ : clock.delay;
+        previous_ = clock.delay;
+        driver_id_ = driver.id;
+        rate_ = rate;
+        quantum_ = clock.duration;
+        nominal_ = nominal;
+        next_tick_ = time.ticks + quantum_;
+        ahead_s += (live - nominal) * rate_s - static_cast<double>(monotonic_ns - time.now) / 1e9;
+    } else {
+        driver_id_ = PW_ID_ANY;
+    }
+    if (rate != 0) {
+        ahead_s += static_cast<double>(time.queued + time.buffered + real_frames) /
+                   static_cast<double>(rate);
+    }
+    return entered_us + static_cast<int64_t>(ahead_s * 1e6);
+}
+
 size_t pipewire_ring_frames(uint32_t rate, uint32_t buffer_ms) {
     const auto by_time = static_cast<size_t>((static_cast<uint64_t>(rate) * buffer_ms) / 1000);
     return std::max(by_time, MIN_RING_FRAMES);
@@ -584,6 +816,7 @@ void PipeWireSink::clear() {
         this->ring_.request_clear();
         const LoopLock loop_lock(this->loop_);
         if (pw_stream_set_active(this->stream_, false) == 0) {
+            this->route_->clear();
             this->paused_ = true;
         }
         return;
@@ -695,6 +928,9 @@ void PipeWireSink::stream_state_cb(void* userdata, enum pw_stream_state /*old*/,
                                    enum pw_stream_state state, const char* error) {
     auto* self = static_cast<PipeWireSink*>(userdata);
     self->stream_state_.store(static_cast<int>(state));
+    if (state == PW_STREAM_STATE_PAUSED || state == PW_STREAM_STATE_STREAMING) {
+        self->route_->watch(self->stream_);
+    }
     if (state == PW_STREAM_STATE_ERROR) {
         cli_log(LogLevel::WARN, "pipewire: '%s' failed: %s", self->name().c_str(),
                 (error != nullptr) ? error : "(no reason given)");
@@ -712,6 +948,9 @@ void PipeWireSink::stream_state_cb(void* userdata, enum pw_stream_state /*old*/,
 void PipeWireSink::stream_process_cb(void* userdata) {
     auto* self = static_cast<PipeWireSink*>(userdata);
     const int64_t entered_us = SendspinClient::now_us();
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const int64_t monotonic_ns = static_cast<int64_t>(ts.tv_sec) * 1000000000 + ts.tv_nsec;
 
     // Safe unlocked: pw_stream_disconnect() waits for this callback to return.
     pw_buffer* buffer = pw_stream_dequeue_buffer(self->stream_);
@@ -740,14 +979,8 @@ void PipeWireSink::stream_process_cb(void* userdata) {
     uint32_t gap_frames = 0;
     if (real_bytes > 0 && self->on_frames_played &&
         pw_stream_get_time_n(self->stream_, &time, sizeof(time)) == 0 && time.rate.denom != 0) {
-        const double rate_s =
-            static_cast<double>(time.rate.num) / static_cast<double>(time.rate.denom);
-        double ahead_s = static_cast<double>(time.delay) * rate_s;
-        if (self->rate_ != 0) {
-            ahead_s += static_cast<double>(time.queued + time.buffered + (real_bytes / stride)) /
-                       static_cast<double>(self->rate_);
-        }
-        finish_us = entered_us + static_cast<int64_t>(ahead_s * 1e6);
+        finish_us = self->route_->finish_us(time, self->rate_, real_bytes / stride, entered_us,
+                                            monotonic_ns);
         have_timing = true;
         // Only here, so a cycle the graph gave no timing for leaves the gap for the next one.
         gap_frames = self->gap_handoff_.take();
@@ -878,12 +1111,18 @@ bool PipeWireSink::open_stream_(uint32_t sample_rate, uint8_t channels, uint8_t 
         pw_stream_events table{};
         table.version = PW_VERSION_STREAM_EVENTS;
         table.state_changed = &PipeWireSink::stream_state_cb;
+        table.io_changed = [](void* data, uint32_t id, void* area, uint32_t size) {
+            if (id == SPA_IO_Position) {
+                static_cast<PipeWireSink*>(data)->route_->position(area, size);
+            }
+        };
         table.process = &PipeWireSink::stream_process_cb;
         return table;
     }();
 
     {
         const LoopLock lock(this->loop_);
+        this->route_ = std::make_unique<PipeWireRoute>();
         this->stream_ = pw_stream_new_simple(pw_thread_loop_get_loop(this->loop_),
                                              PIPEWIRE_APP_NAME, props, &events, this);
         if (this->stream_ == nullptr) {
@@ -898,6 +1137,7 @@ bool PipeWireSink::open_stream_(uint32_t sample_rate, uint8_t channels, uint8_t 
         if (err < 0) {
             cli_log(LogLevel::ERROR, "pipewire: cannot play on '%s': %s", this->name().c_str(),
                     spa_strerror(err));
+            this->route_->disconnect();
             pw_stream_destroy(this->stream_);
             this->stream_ = nullptr;
             return false;
@@ -940,10 +1180,12 @@ void PipeWireSink::close_stream_() {
         {
             const LoopLock lock(this->loop_);
             // Disconnect before destroy, under the loop lock: disconnect waits out process().
+            this->route_->disconnect();
             pw_stream_disconnect(this->stream_);
             pw_stream_destroy(this->stream_);
         }
         this->stream_ = nullptr;
+        this->route_.reset();
     }
 
     ++this->stream_generation_;
